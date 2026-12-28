@@ -1,0 +1,779 @@
+//! Preparing the files, starting Java and watching the game.
+
+use crate::{
+    dress::{self, Dress},
+    account::Proof,
+    meta::{self, Env, Version, arguments, parse, safe_rel, substitute},
+    net::{self, CANCELLED, Job, lock},
+    ping::parse_address,
+    store::{self, Instance, check_id},
+};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    io::{BufRead, BufReader, Read, Seek, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        System::SystemInformation::OSVERSIONINFOW,
+        UI::WindowsAndMessaging::*,
+    },
+    core::BOOL,
+};
+
+const JAVA_ALL: &str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+const ASSETS: &str = "https://resources.download.minecraft.net";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Preparing,
+    /// The process started, no window yet.
+    Starting,
+    /// The game window is visible.
+    Playing,
+    Finished,
+    Failed(String),
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub phase: Phase,
+    pub text: String,
+    /// 0..1, never goes back: 0..0.9 files, 0.9..1 while the game starts.
+    pub progress: f32,
+}
+
+#[derive(Clone)]
+pub enum Player {
+    /// Mojang's official demo mode.
+    Demo,
+    Account { name: String, uuid: String, token: String, xuid: String, proof: Proof },
+    /// Offline play, for someone who owns the game.
+    Offline { name: String, uuid: String, proof: Proof },
+}
+
+/// Written by hand so the token can't end up in a log.
+impl std::fmt::Debug for Player {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Player::Demo => f.write_str("Demo"),
+            Player::Account { name, .. } => write!(f, "Account({name})"),
+            Player::Offline { name, .. } => write!(f, "Offline({name})"),
+        }
+    }
+}
+
+struct Shared {
+    status: Mutex<Status>,
+    cancel: AtomicBool,
+    playing_since: Mutex<Option<Instant>>,
+    played: AtomicU64,
+}
+
+impl Shared {
+    fn set(&self, phase: Phase, text: impl Into<String>, progress: f32) {
+        let mut s = lock(&self.status);
+        if matches!(s.phase, Phase::Finished | Phase::Failed(_) | Phase::Cancelled) {
+            return;
+        }
+        s.phase = phase;
+        s.text = text.into();
+        s.progress = s.progress.max(progress.clamp(0.0, 1.0));
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.cancel.load(Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
+    }
+
+    fn note(&self, text: &str) -> Result<(), String> {
+        self.check()?;
+        self.set(Phase::Preparing, text, 0.0);
+        Ok(())
+    }
+}
+
+/// A running (or finished) launch. Cloning shares it; dropping it leaves the game running.
+#[derive(Clone)]
+pub struct Launch {
+    shared: Arc<Shared>,
+}
+
+impl Launch {
+    pub fn start(root: PathBuf, instance: Instance, memory_mb: u32, who: impl FnOnce() -> Result<Player, String> + Send + 'static, join: Option<String>, dress: Option<Dress>) -> Launch {
+        let shared = Arc::new(Shared {
+            status: Mutex::new(Status { phase: Phase::Preparing, text: "Getting ready".into(), progress: 0.0 }),
+            cancel: AtomicBool::new(false),
+            playing_since: Mutex::new(None),
+            played: AtomicU64::new(0),
+        });
+        let s = shared.clone();
+        let spawned = thread::Builder::new().name("overgrove-launch".into()).spawn(move || {
+            let root: PathBuf = std::path::absolute(&root).unwrap_or(root).components().collect();
+            let run = || {
+                // Renewing a sign-in may take a moment, so it happens here and not in the window.
+                let who = who()?;
+                let ready = prepare(&s, &root, &instance, memory_mb, &who, join.as_deref())?;
+                dress::put_on(&meta::jar_path(&root, &instance.version), &instance.version, &ready.game_dir, dress.as_ref());
+                play(&s, ready, &who)
+            };
+            // A bug must still end the launch rather than leave it spinning.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                .unwrap_or_else(|_| Err("Overgrove hit an internal error while launching. Please report it.".into()));
+            match result {
+                _ if s.cancel.load(Relaxed) => s.set(Phase::Cancelled, "Cancelled", 0.0),
+                Ok(()) => s.set(Phase::Finished, "Minecraft closed", 1.0),
+                Err(e) => s.set(Phase::Failed(e.clone()), e, 0.0),
+            }
+        });
+        if let Err(e) = spawned {
+            let msg = format!("Windows couldn't start the launch: {e}");
+            shared.set(Phase::Failed(msg.clone()), msg, 0.0);
+        }
+        Launch { shared }
+    }
+
+    pub fn status(&self) -> Status {
+        lock(&self.shared.status).clone()
+    }
+
+    pub fn cancel(&self) {
+        self.shared.cancel.store(true, Relaxed);
+        // With a game running, Cancelled is reported once it has actually closed.
+        let mut s = lock(&self.shared.status);
+        if s.phase == Phase::Preparing {
+            (s.phase, s.text) = (Phase::Cancelled, "Cancelled".into());
+        }
+    }
+
+    pub fn seconds_played(&self) -> u64 {
+        let since = *lock(&self.shared.playing_since);
+        since.map_or_else(|| self.shared.played.load(Relaxed), |t| t.elapsed().as_secs())
+    }
+}
+
+struct Ready {
+    java: PathBuf,
+    args: Vec<String>,
+    game_dir: PathBuf,
+    log: PathBuf,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Assets {
+    objects: HashMap<String, Object>,
+    #[serde(default, rename = "virtual")]
+    is_virtual: bool,
+    #[serde(default)]
+    map_to_resources: bool,
+}
+#[derive(Deserialize)]
+struct Object {
+    hash: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct JavaEntry {
+    manifest: meta::Artifact,
+}
+#[derive(Deserialize)]
+struct JavaFiles {
+    files: BTreeMap<String, JavaFile>,
+}
+#[derive(Deserialize)]
+struct JavaFile {
+    #[serde(rename = "type")]
+    kind: String,
+    downloads: Option<HashMap<String, meta::Artifact>>,
+}
+
+pub(crate) fn java_files(root: &Path, component: &str) -> Result<(PathBuf, Vec<Job>), String> {
+    check_id(component)?;
+    let path = root.join("meta/java-all.json");
+    let mut all: HashMap<String, HashMap<String, Vec<JavaEntry>>> = parse(&net::cached(JAVA_ALL, &path, None)?, &path)?;
+    let entry = all
+        .get_mut("windows-x64")
+        .and_then(|p| p.remove(component))
+        .and_then(|v| v.into_iter().next())
+        .ok_or_else(|| format!("Mojang has no Java \"{component}\" for this PC."))?;
+    let path = root.join(format!("meta/java/{component}.json"));
+    let manifest = net::cached(&entry.manifest.url, &path, entry.manifest.sha1.as_deref())?;
+    let dir = root.join("java").join(component);
+    let mut jobs = Vec::new();
+    for (name, file) in parse::<JavaFiles>(&manifest, &path)?.files {
+        let Some(raw) = file.downloads.and_then(|mut d| d.remove("raw")).filter(|_| file.kind == "file") else { continue };
+        jobs.push(Job { url: raw.url, path: dir.join(safe_rel(&name)?), sha1: raw.sha1, size: raw.size });
+    }
+    Ok((dir.join("bin/javaw.exe"), jobs))
+}
+
+pub(crate) fn read_assets(path: &Path) -> Result<Assets, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Couldn't read the list of game assets: {e}"))?;
+    parse(&bytes, path)
+}
+
+/// Very old versions want assets under their real names.
+/// With `verify`, copies are compared by checksum instead of by size only.
+pub(crate) fn copy_named_assets(assets: &Assets, objects: &Path, to: &Path, verify: bool) -> Result<(), String> {
+    for (name, o) in &assets.objects {
+        let dest = to.join(safe_rel(name)?);
+        if fs::metadata(&dest).is_ok_and(|m| m.len() == o.size) && (!verify || net::matches_sha1(&dest, &o.hash)) {
+            continue;
+        }
+        let from = objects.join(o.hash.get(..2).unwrap_or_default()).join(&o.hash);
+        dest.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|_| fs::copy(from, &dest))
+            .map_err(|e| format!("Couldn't copy the game asset {name}: {e}"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn extract_natives(jar: &Path, exclude: &[String], to: &Path, again: bool) -> Result<(), String> {
+    let fail = |e: &dyn std::fmt::Display| format!("Couldn't unpack {}: {e}. Delete that file and try again.", jar.display());
+    let mut zip = zip::ZipArchive::new(fs::File::open(jar).map_err(|e| fail(&e))?).map_err(|e| fail(&e))?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| fail(&e))?;
+        // enclosed_name rejects paths that would escape the folder (zip-slip).
+        let Some(rel) = entry.enclosed_name() else { continue };
+        if entry.is_dir() || entry.name().is_ok_and(|n| exclude.iter().any(|x| n.starts_with(x.as_str()))) {
+            continue;
+        }
+        let dest = to.join(rel);
+        if !again && fs::metadata(&dest).is_ok_and(|m| m.len() == entry.size()) {
+            continue;
+        }
+        dest.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|_| fs::File::create(&dest))
+            .and_then(|mut f| std::io::copy(&mut entry, &mut f))
+            .map_err(|e| fail(&e))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn windows_version() -> Vec<u32> {
+    // GetVersionEx lies to programs without a manifest; this one doesn't.
+    windows::core::link!("ntdll.dll" "system" fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32);
+    let mut v = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    if unsafe { RtlGetVersion(&mut v) } != 0 {
+        return vec![10, 0, 19045];
+    }
+    vec![v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber]
+}
+
+fn supports_quick_play(v: &Version) -> bool {
+    v.arguments.as_ref().is_some_and(|a| a.game.iter().any(|g| g.to_string().contains("is_quick_play_multiplayer")))
+}
+
+/// A Java chosen by the player: javaw.exe, java.exe, or the folder they're in.
+fn own_java(chosen: &str) -> Result<PathBuf, String> {
+    let p = Path::new(chosen);
+    let found = if p.is_file() {
+        // javaw has no console window.
+        let quiet = p.with_file_name("javaw.exe");
+        Some(if quiet.is_file() { quiet } else { p.into() })
+    } else {
+        [p.join("javaw.exe"), p.join("bin/javaw.exe")].into_iter().find(|p| p.is_file())
+    };
+    found.ok_or_else(|| format!("There's no Java at {chosen}. Change or clear the Java path for this instance."))
+}
+
+/// Splits extra Java arguments like a command line. Only options are allowed: anything
+/// else would replace the game's starting point and could drop --demo.
+fn java_options(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let (mut word, mut quoted, mut any) = (String::new(), false, false);
+    for c in line.chars() {
+        match c {
+            '"' => (quoted, any) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if std::mem::take(&mut any) {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    const TAKES_VALUE: [&str; 6] = ["--add-opens", "--add-exports", "--add-reads", "--add-modules", "--enable-native-access", "--patch-module"];
+    let mut value = false;
+    for w in &words {
+        let banned = ["--", "-jar", "-m", "-cp", "-classpath"].contains(&w.as_str()) || w.starts_with("--module=") || w.starts_with("--class-path");
+        if banned || !value && !w.starts_with('-') {
+            return Err(format!("\"{w}\" can't be used in this instance's Java arguments. Only options starting with - are allowed."));
+        }
+        value = !value && TAKES_VALUE.contains(&w.as_str());
+    }
+    Ok(words)
+}
+
+/// Forge expects the game jar under its own version name.
+pub(crate) fn named_jar(root: &Path, jar: &Path, id: &str) -> Result<PathBuf, String> {
+    check_id(id)?;
+    let named = meta::jar_path(root, id);
+    let size = |p: &Path| fs::metadata(p).map(|m| m.len()).ok();
+    if size(&named) != size(jar) {
+        let _ = named.parent().map_or(Ok(()), fs::create_dir_all);
+        fs::copy(jar, &named).map_err(|e| format!("Couldn't copy the game file to {}: {e}", named.display()))?;
+    }
+    Ok(named)
+}
+
+/// The logging config: its Java argument and the file.
+pub(crate) fn log_config(root: &Path, version: &Version) -> Result<Option<(String, Job)>, String> {
+    let Some(config) = version.logging.as_ref().and_then(|l| l.client.as_ref()) else { return Ok(None) };
+    let Some(id) = config.file.id.as_deref() else { return Ok(None) };
+    check_id(id)?;
+    let path = root.join("assets/log_configs").join(id);
+    let job = Job { url: config.file.url.clone(), path, sha1: config.file.sha1.clone(), size: config.file.size };
+    Ok(Some((config.argument.clone(), job)))
+}
+
+pub(crate) struct AssetList {
+    pub id: String,
+    /// The index file on disk.
+    pub path: PathBuf,
+    pub jobs: Vec<Job>,
+    /// Very old versions also want the assets copied out under their real names.
+    pub named: bool,
+    /// Those copies go into the game folder.
+    pub in_game: bool,
+}
+
+/// Fetches the asset index and lists every object in it.
+pub(crate) fn asset_list(root: &Path, version: &Version, mc: &str) -> Result<AssetList, String> {
+    let index = version.asset_index.as_ref().ok_or_else(|| format!("Minecraft {mc} has no asset list."))?;
+    check_id(&index.id)?;
+    let path = root.join("assets/indexes").join(format!("{}.json", index.id));
+    net::cached(&index.url, &path, Some(&index.sha1))?;
+    let objects = root.join("assets/objects");
+    // Parsed only long enough to list the files.
+    let assets = read_assets(&path)?;
+    let mut jobs = Vec::with_capacity(assets.objects.len());
+    for o in assets.objects.values() {
+        let Some(prefix) = o.hash.get(..2).filter(|_| o.hash.bytes().all(|b| b.is_ascii_hexdigit())) else {
+            return Err("The list of game assets is damaged.".into());
+        };
+        let url = format!("{ASSETS}/{prefix}/{}", o.hash);
+        jobs.push(Job { url, path: objects.join(prefix).join(&o.hash), sha1: Some(o.hash.clone()), size: o.size });
+    }
+    let named = assets.is_virtual || assets.map_to_resources;
+    Ok(AssetList { id: index.id.clone(), path, jobs, named, in_game: assets.map_to_resources })
+}
+
+/// Downloads whatever is missing and builds the command line.
+fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &Player, join: Option<&str>) -> Result<Ready, String> {
+    s.note("Checking game files")?;
+    let mc = instance.version.as_str();
+    check_id(&instance.id)?;
+    let join = join.map(str::trim).filter(|j| !j.is_empty());
+    let world_join = join.and_then(|j| j.strip_prefix("world:")).map(str::trim).filter(|w| !w.is_empty());
+    let server_join = if world_join.is_some() { None } else { join };
+    let address = server_join.map(|j| parse_address(j).ok_or_else(|| format!("\"{j}\" isn't a server address."))).transpose()?;
+    let demo = matches!(who, Player::Demo);
+    let (version, install) = meta::resolve(root, mc, instance.loader, instance.loader_version.as_deref(), &s.cancel)?;
+    let install_done = install.as_ref().is_none_or(|i| i.done(root));
+    // Downloads fill less of the bar when an installer still has work to do.
+    let files = if install_done { 0.9 } else { 0.7 };
+    // Versions from before mid-2013 can ignore --demo and start the full game.
+    if demo && version.release_time.as_str() < "2013-06" {
+        return Err(format!("Minecraft {mc} is too old for the demo. Pick 1.6.1 or newer, or sign in."));
+    }
+    let mut features = Vec::new();
+    if demo {
+        features.push("is_demo_user");
+    }
+    if server_join.is_some() && supports_quick_play(&version) {
+        features.push("is_quick_play_multiplayer");
+    }
+    let env = Env { features, os_version: windows_version() };
+
+    let libs = version.libraries(root, &env)?;
+    let client = version.client_job(root, mc)?;
+    let jar = client.path.clone();
+    let mut game = vec![client];
+    game.extend(libs.jobs);
+    if let Some(install) = &install {
+        game.extend(Version { libraries: install.libraries.clone(), ..Default::default() }.libraries(root, &env)?.jobs);
+    }
+
+    let log_config = log_config(root, &version)?.map(|(argument, job)| {
+        let path = job.path.clone();
+        game.push(job);
+        (argument, path)
+    });
+
+    s.note("Checking Java")?;
+    let custom = instance.java.as_deref().map(str::trim).filter(|j| !j.is_empty()).map(own_java).transpose()?;
+    let component = version.java_version.as_ref().map_or("jre-legacy", |j| j.component.as_str());
+    // Mojang's Java is still needed to run an installer.
+    let (mojang_java, java_jobs) = if custom.is_none() || !install_done { java_files(root, component)? } else { Default::default() };
+
+    s.note("Checking sounds and textures")?;
+    let index = asset_list(root, &version, mc)?;
+    let objects = root.join("assets/objects");
+
+    let groups = [("game files", net::missing(game)), ("Java", net::missing(java_jobs)), ("sounds and textures", net::missing(index.jobs))];
+    let total: u64 = groups.iter().flat_map(|g| &g.1).map(|j| j.size).sum();
+    let done = AtomicU64::new(0);
+    let mut before = 0;
+    for (what, jobs) in groups {
+        s.check()?;
+        let size: u64 = jobs.iter().map(|j| j.size).sum();
+        let start = before;
+        let report = |n: i64| {
+            let all = done.fetch_add(n as u64, Relaxed).wrapping_add(n as u64);
+            let mb = |b: u64| b.div_ceil(1 << 20);
+            let text = if size == 0 {
+                format!("Downloading {what}")
+            } else {
+                format!("Downloading {what}, {} of {} MB", (all.saturating_sub(start) >> 20).min(mb(size)), mb(size))
+            };
+            // Some libraries don't say their size, so the sum can run over.
+            s.set(Phase::Preparing, text, files * (all as f32 / total.max(1) as f32).min(1.0));
+        };
+        if !jobs.is_empty() {
+            report(0);
+            net::download_all(&jobs, &s.cancel, &report)?;
+        }
+        before += size;
+    }
+
+    if let Some(install) = install.as_ref().filter(|_| !install_done) {
+        let label = instance.loader.label();
+        install.run(root, &mojang_java.with_file_name("java.exe"), &s.cancel, &|i, n| {
+            let text = format!("Setting up {label}, step {} of {n}", i + 1);
+            s.set(Phase::Preparing, text, files + (0.9 - files) * (i as f32 / n.max(1) as f32));
+        })?;
+    }
+    s.check()?;
+    s.set(Phase::Preparing, "Setting up the game folder", 0.9);
+    let game_dir = store::game_dir(root, &instance.id);
+    let natives = root.join("natives").join(mc);
+    for dir in [&game_dir, &natives] {
+        fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    }
+    for (native, exclude) in &libs.natives {
+        extract_natives(native, exclude, &natives, false)?;
+    }
+    let mut game_assets = root.join("assets");
+    if index.named {
+        let assets = read_assets(&index.path)?;
+        game_assets = if assets.map_to_resources { game_dir.join("resources") } else { root.join("assets/virtual").join(&index.id) };
+        copy_named_assets(&assets, &objects, &game_assets, false)?;
+    }
+
+    let mut classpath = libs.classpath;
+    classpath.push(if install.is_some() { named_jar(root, &jar, &version.id)? } else { jar });
+    let classpath = classpath.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(";");
+
+    let (name, uuid, token, xuid) = match who {
+        Player::Demo => ("Player", "00000000000000000000000000000000", "0", "0"),
+        Player::Account { name, uuid, token, xuid, .. } => (name.as_str(), uuid.as_str(), token.as_str(), xuid.as_str()),
+        Player::Offline { name, uuid, .. } => (name.as_str(), uuid.as_str(), "0", "0"),
+    };
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let vars: HashMap<&str, String> = HashMap::from([
+        ("auth_player_name", name.into()),
+        ("auth_uuid", uuid.into()),
+        ("auth_access_token", token.into()),
+        ("auth_session", format!("token:{token}:{uuid}")),
+        ("auth_xuid", xuid.into()),
+        ("clientid", "0".into()),
+        ("user_type", "msa".into()),
+        ("user_properties", "{}".into()),
+        ("version_name", version.id.clone()),
+        ("version_type", version.kind.clone().unwrap_or_else(|| "release".into())),
+        ("game_directory", path(&game_dir)),
+        ("assets_root", path(&root.join("assets"))),
+        ("game_assets", path(&game_assets)),
+        ("assets_index_name", index.id),
+        ("natives_directory", path(&natives)),
+        ("library_directory", path(&root.join("libraries"))),
+        ("classpath", classpath),
+        ("classpath_separator", ";".into()),
+        ("launcher_name", "Overgrove".into()),
+        ("launcher_version", env!("CARGO_PKG_VERSION").into()),
+        ("quickPlayMultiplayer", server_join.unwrap_or_default().into()),
+    ]);
+    let fill = |list: Vec<String>| list.iter().map(|a| substitute(a, &vars)).collect::<Vec<_>>();
+
+    let empty = meta::Arguments::default();
+    let modern = version.arguments.as_ref().unwrap_or(&empty);
+    // Mojang's tuning flags only suit Mojang's Java.
+    let mut args = if custom.is_none() { arguments(&modern.user_jvm, &env) } else { Vec::new() };
+    args.push(format!("-Xmx{}M", instance.memory_mb.unwrap_or(memory_mb).max(512)));
+    if modern.jvm.is_empty() {
+        args.extend(fill(vec!["-Djava.library.path=${natives_directory}".into(), "-cp".into(), "${classpath}".into()]));
+    } else {
+        args.extend(fill(arguments(&modern.jvm, &env)));
+    }
+    if let Some((argument, file)) = log_config {
+        args.push(argument.replace("${path}", &path(&file)));
+    }
+    // After ours, so the player's choices win.
+    args.extend(java_options(&instance.jvm_args)?);
+    args.push(version.main_class.clone().ok_or("This version has no starting point.")?);
+    let mut game_args = match &version.minecraft_arguments {
+        Some(old) => old.split_whitespace().map(String::from).collect(),
+        None => arguments(&modern.game, &env),
+    };
+    if demo && !game_args.iter().any(|a| a == "--demo") {
+        game_args.push("--demo".into());
+    }
+    args.extend(fill(game_args));
+    if let Some([width, height]) = instance.window {
+        args.extend(["--width".into(), width.to_string(), "--height".into(), height.to_string()]);
+    }
+    if instance.fullscreen {
+        args.push("--fullscreen".into());
+    }
+    if let Some(world) = world_join.filter(|_| supports_quick_play(&version)) {
+        args.extend(["--quickPlaySingleplayer".into(), world.into()]);
+    }
+    // Added after filling, so nothing typed as an address is ever treated as a placeholder.
+    if let Some((host, port)) = address.filter(|_| !env.features.contains(&"is_quick_play_multiplayer")) {
+        args.extend(["--server".into(), host.into(), "--port".into(), port.unwrap_or(25565).to_string()]);
+    }
+
+    Ok(Ready { java: custom.unwrap_or(mojang_java), args, game_dir, log: store::log_path(root, &instance.id) })
+}
+
+/// The visible top-level window belonging to a process.
+fn game_window(pid: u32) -> Option<HWND> {
+    struct Search {
+        pid: u32,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn check(window: HWND, data: LPARAM) -> BOOL {
+        unsafe {
+            let search = &mut *(data.0 as *mut Search);
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            let mut r = RECT::default();
+            if pid == search.pid && IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+                search.found = Some(window);
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut search = Search { pid, found: None };
+    // Returns an error when the callback stops early, which is the success case.
+    let _ = unsafe { EnumWindows(Some(check), LPARAM(&mut search as *mut Search as isize)) };
+    search.found
+}
+
+/// The start of the log, where the startup messages are.
+fn log_head(path: &Path) -> String {
+    let mut head = Vec::new();
+    if let Ok(f) = fs::File::open(path) {
+        let _ = f.take(64 * 1024).read_to_end(&mut head);
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+/// Something useful from the end of the log.
+fn failure_reason(log: &str, code: Option<i32>) -> String {
+    let hint = if log.contains("OutOfMemoryError") {
+        Some("It ran out of memory. Give it more memory in Settings.")
+    } else if log.contains("Pixel format not accelerated") || log.contains("GLFW error 65542") || log.contains("does not appear to support OpenGL") {
+        Some("The graphics driver couldn't start the game. Update your graphics driver.")
+    } else if log.contains("Could not reserve enough space") {
+        Some("Java couldn't get that much memory. Lower the memory in Settings.")
+    } else if log.contains("Incompatible mods found") || log.contains("ModResolutionException") {
+        Some("Some mods don't work together or with this version. Remove the newest mod and try again.")
+    } else {
+        None
+    };
+    let code = code.map_or_else(|| "unknown".into(), |c| c.to_string());
+    // A crash report says what the game was doing.
+    let crash = log.split_once("---- Minecraft Crash Report ----").and_then(|(_, report)| {
+        let (_, what) = report.split_once("Description: ")?;
+        let mut lines = what.lines().map(str::trim).filter(|l| !l.is_empty());
+        Some(format!("{}: {}", lines.next()?, lines.next().unwrap_or_default()).chars().take(200).collect())
+    });
+    let detail = hint.map(String::from).or(crash).or_else(|| {
+        log.lines()
+            .rev()
+            .map(|l| {
+                // The game logs XML; keep only what's inside the message tags.
+                let tags = ["<![CDATA[", "]]>", "<log4j:Message>", "</log4j:Message>", "<log4j:Throwable>", "</log4j:Throwable>"];
+                tags.iter().fold(l.to_string(), |l, t| l.replace(t, "")).trim().to_string()
+            })
+            .find(|l| !l.starts_with("at ") && !l.starts_with('<') && ["Exception", "Error", "FATAL"].iter().any(|k| l.contains(k)))
+            .map(|l| l.chars().take(200).collect())
+    });
+    match detail {
+        Some(d) => format!("Minecraft stopped unexpectedly (code {code}). {d}"),
+        None => format!("Minecraft stopped unexpectedly (code {code}). The game's log may say why."),
+    }
+}
+
+fn tail(path: &Path) -> String {
+    let mut out = Vec::new();
+    if let Ok(mut f) = fs::File::open(path) {
+        let len = f.metadata().map_or(0, |m| m.len());
+        let _ = f.seek(std::io::SeekFrom::Start(len.saturating_sub(32 * 1024)));
+        let _ = f.read_to_end(&mut out);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Copies the game's output to the log. Old versions print the session token, so it never reaches the disk.
+fn copy_log(from: impl Read, mut to: impl Write, secret: Option<&str>) {
+    let mut from = BufReader::new(from);
+    let mut line = Vec::new();
+    while from.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        if let Some(secret) = secret {
+            let text = String::from_utf8_lossy(&line);
+            if text.contains(secret) {
+                line = text.replace(secret, "<hidden>").into_bytes();
+            }
+        }
+        // Keep reading even if the disk is full, or the game would stall.
+        let _ = to.write_all(&line);
+        line.clear();
+    }
+}
+
+/// Asks the window to close, then kills the game if it hasn't after ~10 s.
+fn close(child: &mut Child) {
+    if let Some(window) = game_window(child.id()) {
+        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        for _ in 0..100 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
+    let log_fail = |e| format!("Couldn't write the game log {}: {e}. Is the game already running?", ready.log.display());
+    // Checked first, so a cancelled launch can't wipe the log of the next one.
+    s.check()?;
+    let out = fs::File::create(&ready.log).map_err(log_fail)?;
+    let (output, input) = std::io::pipe().map_err(log_fail)?;
+    let mut child = Command::new(&ready.java)
+        .args(&ready.args)
+        .current_dir(&ready.game_dir)
+        .stdin(Stdio::null())
+        .stdout(input.try_clone().map_err(log_fail)?)
+        .stderr(input)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Couldn't start Java: {e}. Check that antivirus isn't blocking it."))?;
+    s.set(Phase::Starting, "Starting Minecraft", 0.9);
+    let secret = match who {
+        Player::Account { token, .. } => Some(token.clone()),
+        Player::Demo | Player::Offline { .. } => None,
+    };
+    let (copying, copied) = mpsc::channel::<()>();
+    // If the thread can't start the pipe just closes; the game runs on, unlogged.
+    let _ = thread::Builder::new().name("overgrove-log".into()).spawn(move || {
+        copy_log(output, out, secret.as_deref());
+        drop(copying);
+    });
+
+    let mut playing = false;
+    let status = loop {
+        if s.cancel.load(Relaxed) {
+            s.set(if playing { Phase::Playing } else { Phase::Starting }, "Closing Minecraft", 0.0);
+            close(&mut child);
+            break child.wait();
+        }
+        if !playing {
+            if game_window(child.id()).is_some() {
+                playing = true;
+                *lock(&s.playing_since) = Some(Instant::now());
+                s.set(Phase::Playing, "Playing", 1.0);
+            } else {
+                // Real milestones from the game's own output.
+                let log = log_head(&ready.log);
+                let (text, at) = if log.contains("Backend library") || log.contains("LWJGL Version") {
+                    ("Opening the game window", 0.97)
+                } else if log.contains("Setting user") {
+                    ("Loading the game", 0.95)
+                } else if !log.is_empty() {
+                    ("Starting Java", 0.92)
+                } else {
+                    ("Starting Minecraft", 0.9)
+                };
+                s.set(Phase::Starting, text, at);
+            }
+        }
+        match child.try_wait() {
+            Ok(None) => thread::sleep(Duration::from_millis(if playing { 500 } else { 100 })),
+            Ok(Some(status)) => break Ok(status),
+            Err(e) => break Err(e),
+        }
+    };
+    {
+        let mut since = lock(&s.playing_since);
+        s.played.store(since.take().map_or(0, |t| t.elapsed().as_secs()), Relaxed);
+    }
+    // Let the last lines reach the log. Not forever: something the game started may hold the pipe.
+    let _ = copied.recv_timeout(Duration::from_secs(2));
+    let status = status.map_err(|e| format!("Lost track of the game: {e}"))?;
+    if status.success() || s.cancel.load(Relaxed) {
+        Ok(())
+    } else {
+        Err(failure_reason(&tail(&ready.log), status.code()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_java_arguments() {
+        let ok = java_options(r#" -Xss1M  "-Dname=a b" -Dx="c d" --add-opens java.base/java.lang=ALL-UNNAMED "#).unwrap();
+        assert_eq!(ok, ["-Xss1M", "-Dname=a b", "-Dx=c d", "--add-opens", "java.base/java.lang=ALL-UNNAMED"]);
+        assert!(java_options("").unwrap().is_empty());
+        for bad in ["Main", "-Xss1M --", "-jar x.jar", "--add-opens a b"] {
+            assert!(java_options(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reasons() {
+        let log = "<log4j:Message><![CDATA[java.lang.IllegalStateException: boom]]></log4j:Message>\n\tat a.b(C.java)\n";
+        assert!(failure_reason(log, Some(1)).contains("IllegalStateException: boom"));
+        assert!(failure_reason("java.lang.OutOfMemoryError", Some(1)).contains("memory"));
+        assert!(failure_reason("", None).contains("unknown"));
+    }
+
+    #[test]
+    fn token_never_reaches_the_log() {
+        let mut log = Vec::new();
+        copy_log(&b"a\nSession ID is token:SECRET123456:abc\nb"[..], &mut log, Some("SECRET123456"));
+        assert_eq!(log, b"a\nSession ID is token:<hidden>:abc\nb");
+        let who = Player::Account { name: "n".into(), uuid: "u".into(), token: "SECRET123456".into(), xuid: "x".into(), proof: Proof(()) };
+        assert!(!format!("{who:?}").contains("SECRET"));
+    }
+}

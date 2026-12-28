@@ -1,0 +1,1372 @@
+//! The pages, and what the buttons do.
+use crate::{gfx::Gfx, modrinth::{Item, Place}, scene::*, tex, ui::*, win};
+use overgrove_core::*;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+use windows::Win32::Foundation::HWND;
+
+mod browse;
+mod island;
+mod jobs;
+mod looks;
+mod manage;
+mod new;
+mod optimize;
+mod paint;
+mod settings;
+mod welcome;
+use looks::*;
+
+const PLACES: [(&str, &str); 6] = [("forest", "Forest"), ("cherry", "Cherry"), ("snow", "Snow"), ("desert", "Desert"), ("reef", "Ocean"), ("deep", "Deep dark")];
+
+/// What background threads send back.
+pub enum News {
+    Textures(Result<(), String>),
+    Fetched(f32),
+    Versions(Result<Vec<VersionInfo>, String>),
+    Ping(String, Ping),
+    Do(Box<dyn FnOnce(&mut App) + Send>),
+}
+/// A list that opened from a button.
+struct Menu {
+    key: u64,
+    from: Rect,
+    items: Vec<String>,
+    at: usize,
+    fresh: bool,
+}
+#[derive(Clone, PartialEq)]
+enum Sheet {
+    New,
+    Settings,
+    Optimize,
+    Report,
+    Import,
+    /// Copying the skin of a player, by name.
+    Player,
+    Server(Option<usize>),
+    Remove(String),
+    /// A mod was chosen for an instance that cannot run mods yet.
+    Loader(crate::modrinth::Kind, String, String),
+}
+struct Skin {
+    key: String,
+    name: String,
+    slim: bool,
+}
+
+pub struct App {
+    pub store: Store,
+    pub scene: Scene,
+    pub textures: bool,
+    pub quit: bool,
+    hwnd: HWND,
+    tex_dir: PathBuf,
+    tx: mpsc::Sender<News>,
+    rx: mpsc::Receiver<News>,
+    waiting: Option<String>, // why there is no scenery yet
+    versions: Option<Result<Vec<VersionInfo>, String>>,
+    pings: HashMap<String, Ping>,
+    pinged: Option<Instant>,
+    skins: Vec<Skin>,
+    trying: Option<String>,
+    launch: Option<Launch>,
+    playing: String,
+    since: Option<Instant>,
+    recorded: bool,
+    note: Option<(String, Option<String>)>, // words, and the instance whose log explains them
+    note_shown: (String, Option<String>),
+    /// Seconds until the notice leaves by itself.
+    note_left: f32,
+    sheet: Option<Sheet>,
+    sheet_shown: Option<Sheet>,
+    find: Field,
+    name: Field,
+    address: Field,
+    version: Option<String>,
+    loader: Loader,
+    drag: Option<f32>,
+    menu: Option<Menu>,
+    picked: Option<(u64, usize)>,
+    jobs: jobs::Jobs,
+    browse: browse::Browse,
+    /// What the chosen instance holds: mods, packs, shaders.
+    items: Vec<Item>,
+    items_of: String,
+    manage: manage::Manage,
+    fresh: new::New,
+    accounts: Accounts,
+    signin: Option<SignIn>,
+    capes: Option<Result<Vec<Cape>, String>>,
+    part: settings::Part,
+    offline: Field,
+    what: Field,
+    report_log: String,
+    with_log: bool,
+    newer: Option<crate::update::Newer>,
+    outfits: Vec<Outfit>,
+    rail: Rail,
+    /// The Downloads folder being watched for a new skin, what was in it, since when, and the last look.
+    downloads: Option<(PathBuf, Vec<PathBuf>, Instant, Instant)>,
+    editor: Option<paint::Editor>,
+    welcome: Option<welcome::Welcome>,
+    fetching: bool,
+    fetched: f32,
+    discord: Option<Discord>,
+    told: bool,
+    default_jvm: Field,
+    recent_worlds: Vec<(String, u64)>,
+    recent_worlds_of: String,
+    group_filter: String,
+    island_editor: Option<island::IslandEditor>,
+    custom_islands: HashMap<String, crate::world::IslandFile>,
+    last_input: Instant,
+    launcher_since: u64,
+    last_presence: Option<(String, String)>,
+    minimized_for_launch: bool,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+fn ago(t: u64) -> String {
+    let s = now().saturating_sub(t);
+    match s {
+        _ if t == 0 => "Not played yet".into(),
+        0..=3599 => "Played just now".into(),
+        3600..=86399 => format!("Played {} ago", count(s / 3600, "hour")),
+        _ => format!("Played {} ago", count(s / 86400, "day")),
+    }
+}
+fn count(n: u64, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+fn thousands(n: u32) -> String {
+    let s = n.to_string();
+    s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
+}
+fn describe(i: &Instance) -> String {
+    format!("{} {}", i.loader.label(), i.version)
+}
+fn lower(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect())
+}
+
+impl App {
+    pub fn new(hwnd: HWND, dev_tex: Option<PathBuf>) -> App {
+        let mut store = Store::open();
+        store.instances.sort_by_key(|i| std::cmp::Reverse(i.last_played));
+        if !store.instances.iter().any(|i| i.id == store.settings.selected) {
+            store.settings.selected = store.instances.first().map_or(String::new(), |i| i.id.clone());
+        }
+        let biome = store.instances.iter().find(|i| i.id == store.settings.selected).map_or("forest".to_string(), |i| i.biome.clone());
+        let tex_dir = dev_tex.unwrap_or_else(|| store.root.join("textures"));
+        let (tx, rx) = mpsc::channel();
+        let mut default_jvm = Field::default();
+        default_jvm.set(&store.settings.default_jvm_args);
+        let mut a = App {
+            scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
+            textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), since: None, recorded: true,
+            note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
+            manage: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false,
+            store,
+        };
+        a.read_outfits();
+        a.refresh_recent_worlds();
+        if a.welcome.is_none() {
+            a.fetch_textures();
+            if a.store.settings.updates {
+                a.look_for_update(false);
+            }
+        } else if a.tex_dir.join("ready").exists() {
+            a.scenery();
+        }
+        // Said once, then forgotten.
+        let crash = a.store.root.join("crash.txt");
+        if let Ok(c) = std::fs::read_to_string(&crash) {
+            let _ = std::fs::remove_file(&crash);
+            a.report(Some(c));
+        }
+        a
+    }
+    pub fn tex_dir(&self) -> &Path {
+        &self.tex_dir
+    }
+    fn background(&self, f: impl FnOnce() -> News + Send + 'static) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+    }
+    /// The scenery is Minecraft's own, so it comes from the player's copy, or from Mojang the first time.
+    fn fetch_textures(&mut self) {
+        if self.tex_dir.join("ready").exists() || self.tex_dir.join("block/dirt.png").exists() {
+            self.scenery();
+            return;
+        }
+        self.fetching = true;
+        self.waiting = Some("Fetching Minecraft's textures from Mojang. This happens once.".into());
+        let (root, dir) = (self.store.root.clone(), self.tex_dir.clone());
+        let tx = self.tx.clone();
+        self.fetched = 0.0;
+        self.background(move || News::Textures(client_jar(&root, None, &|n| { let _ = tx.send(News::Fetched(n)); }).and_then(|j| tex::extract(&j, &dir))));
+    }
+    fn scenery(&mut self) {
+        (self.textures, self.fetching) = (true, false);
+        self.waiting = None;
+        self.skins.clear();
+        for (folder, slim) in [("wide", false), ("slim", true)] {
+            for n in ["steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri"] {
+                let key = format!("entity/player/{folder}/{n}");
+                // Each default skin once, in the shape its character is known for.
+                if slim == matches!(n, "alex" | "efe" | "makena" | "noor") && self.tex_dir.join(format!("{key}.png")).exists() {
+                    self.skins.push(Skin { name: n[..1].to_uppercase() + &n[1..], key, slim });
+                }
+            }
+        }
+        for f in std::fs::read_dir(self.store.root.join("skins")).into_iter().flatten().flatten() {
+            self.add_skin(&f.path());
+        }
+    }
+    fn add_skin(&mut self, p: &Path) -> bool {
+        let key = p.to_string_lossy().into_owned();
+        let Some(i) = tex::skin(p.parent().unwrap_or(p), &key) else { return false };
+        self.skins.retain(|s| s.key != key);
+        self.skins.push(Skin { name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), slim: tex::is_slim(&i), key });
+        true
+    }
+    pub fn skin(&self) -> String {
+        self.trying.clone().unwrap_or_else(|| self.store.settings.skin.clone())
+    }
+    fn current(&self) -> Option<&Instance> {
+        self.store.instances.iter().find(|i| i.id == self.store.settings.selected)
+    }
+    pub fn said(&self) -> Option<&str> {
+        self.note.as_ref().map(|n| n.0.as_str())
+    }
+    fn say(&mut self, words: impl Into<String>) {
+        self.note = Some((words.into(), None));
+    }
+    fn save(&mut self) {
+        if let Err(e) = self.store.save_settings() {
+            self.say(e);
+        }
+    }
+    fn select(&mut self, id: &str) {
+        if self.store.settings.selected != id {
+            self.store.settings.selected = id.into();
+            self.save();
+            self.reload_items();
+            self.refresh_recent_worlds();
+        }
+    }
+    fn refresh_recent_worlds(&mut self) {
+        let Some(id) = self.current().map(|i| i.id.clone()) else {
+            self.recent_worlds.clear();
+            self.recent_worlds_of.clear();
+            return;
+        };
+        let saves = self.store.game_dir(&id).join("saves");
+        let mut worlds: Vec<(String, u64)> = std::fs::read_dir(saves)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                let dat = p.join("level.dat");
+                if !dat.is_file() {
+                    return None;
+                }
+                let secs = dat
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                Some((e.file_name().to_string_lossy().into_owned(), secs))
+            })
+            .collect();
+        worlds.sort_by_key(|w| std::cmp::Reverse(w.1));
+        worlds.truncate(3);
+        self.recent_worlds = worlds;
+        self.recent_worlds_of = id;
+    }
+    pub fn handle_drops(&mut self, paths: Vec<PathBuf>, gfx: &mut Gfx) {
+        for p in paths {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            match ext.as_str() {
+                "png" => match std::fs::read(&p) {
+                    Ok(bytes) => {
+                        let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                        self.new_skin(&stem, &bytes);
+                        self.go(Page::Skins);
+                    }
+                    Err(e) => self.say(format!("Could not read {}: {e}", p.display())),
+                },
+                "jar" => {
+                    let Some(inst) = self.current().cloned() else {
+                        self.say("Create or select an instance before dropping a mod.");
+                        continue;
+                    };
+                    let mods_dir = self.store.game_dir(&inst.id).join("mods");
+                    let Some(fname) = p.file_name() else { continue };
+                    let dest = mods_dir.join(fname);
+                    match std::fs::create_dir_all(&mods_dir).and_then(|_| std::fs::copy(&p, &dest)) {
+                        Ok(_) => {
+                            self.reload_items();
+                            self.say(format!("Added {} to {}.", fname.to_string_lossy(), inst.name));
+                        }
+                        Err(e) => self.say(format!("Could not copy mod: {e}")),
+                    }
+                }
+                "mrpack" | "zip" => {
+                    self.sheet = None;
+                    self.bring(p);
+                }
+                "json" => match std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<crate::world::IslandFile>(&b).ok()) {
+                    Some(file) => self.apply_imported_island(file, gfx),
+                    None => self.say("That JSON file isn't a valid Overgrove island."),
+                },
+                _ => self.say(format!("Unsupported file type: {}", p.display())),
+            }
+        }
+    }
+    /// The game has the screen, so there is nothing to draw.
+    pub fn resting(&self) -> bool {
+        self.launch.as_ref().is_some_and(|l| l.status().phase == Phase::Playing) && (self.scene.act == Act::Inside && self.scene.act_seconds() > 1.2 || !self.scene.motion)
+    }
+    pub fn start(&mut self, id: &str, join: Option<String>) {
+        if self.launch.is_some() {
+            return;
+        }
+        self.select(id);
+        let Some(mut i) = self.current().cloned() else {
+            self.say("Create an instance first.");
+            return;
+        };
+        if i.jvm_args.is_empty() && !self.store.settings.default_jvm_args.is_empty() {
+            i.jvm_args = self.store.settings.default_jvm_args.clone();
+        }
+        if !i.fullscreen && self.store.settings.default_fullscreen {
+            i.fullscreen = true;
+        }
+        self.playing = i.name.clone();
+        self.minimized_for_launch = false;
+        (self.note, self.sheet, self.trying, self.editor, self.island_editor) = (None, None, None, None, None);
+        self.scene.island_edit = false;
+        self.scene.hold = false;
+        // The account's own skin shows by itself; without one, a small pack shows the skin worn here.
+        let dress = (self.store.settings.skin_in_game && self.microsoft().is_none()).then(|| self.dress()).flatten();
+        let (root, account) = (self.store.root.clone(), self.accounts.current().map(|a| a.id.clone()));
+        let who = move || account.map_or(Ok(Player::Demo), |a| Accounts::open(&root).player(&a));
+        self.launch = Some(Launch::start(self.store.root.clone(), i, self.store.settings.memory_mb, who, join, dress));
+        self.since = None;
+        self.recorded = false;
+        self.scene.progress = 0.0;
+        self.scene.go(Page::Home);
+        self.scene.act(Act::Build);
+    }
+    fn dress(&self) -> Option<Dress> {
+        let s = self.skins.iter().find(|s| s.key == self.store.settings.skin)?;
+        let i = tex::skin(&self.tex_dir, &s.key)?;
+        let mut other = i.clone();
+        tex::arms(&mut other, !s.slim);
+        let (wide, slim) = if s.slim { (&other, &i) } else { (&i, &other) };
+        let old = tex::Image { w: 64, h: 32, px: wide.px[..64 * 32 * 4].to_vec() };
+        Some(Dress { wide: tex::encode(wide), slim: tex::encode(slim), old: tex::encode(&old) })
+    }
+    /// Called for every frame, and a few times a second while nothing is drawn.
+    pub fn tick(&mut self) {
+        self.scene.hour = std::env::var("OVERGROVE_HOUR")
+            .ok()
+            .and_then(|h| h.parse().ok())
+            .unwrap_or_else(|| match self.store.settings.time_of_day.as_str() {
+                "day" => 12.0,
+                "sunset" => 18.3,
+                "night" => 23.0,
+                _ => win::hour(),
+            });
+        while let Ok(n) = self.rx.try_recv() {
+            match n {
+                News::Do(f) => f(self),
+                News::Fetched(n) => self.fetched = n,
+                News::Textures(Ok(())) => self.scenery(),
+                News::Textures(Err(e)) => (self.waiting, self.fetching) = (Some(e), false),
+                News::Versions(v) => {
+                    if let Ok(v) = &v {
+                        self.version = v.iter().find(|v| v.release).map(|v| v.id.clone());
+                    }
+                    self.versions = Some(v);
+                }
+                News::Ping(a, p) => {
+                    self.pings.insert(a, p);
+                }
+            }
+        }
+        self.watch_signin();
+        self.watch_downloads();
+        self.tell_discord();
+        if let Some(l) = self.launch.clone() {
+            let s = l.status();
+            self.scene.progress = s.progress;
+            match s.phase {
+                Phase::Preparing | Phase::Starting => {}
+                Phase::Playing => {
+                    self.since.get_or_insert_with(Instant::now);
+                    if !self.recorded {
+                        self.recorded = true;
+                        self.record(|i| i.last_played = now());
+                        if self.store.settings.after_launch == "minimize" && !self.minimized_for_launch {
+                            self.minimized_for_launch = true;
+                            unsafe {
+                                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(self.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE);
+                            }
+                        }
+                    }
+                    self.scene.progress = 1.0;
+                    // Only walk through a portal that stands.
+                    if self.scene.act == Act::Build && self.scene.portal_stands() {
+                        self.scene.act(Act::Light);
+                    } else if self.scene.act == Act::Light && self.scene.act_seconds() > 1.25 {
+                        self.scene.act(Act::Enter);
+                    }
+                }
+                p => {
+                    if self.since.is_some() {
+                        let s = l.seconds_played();
+                        self.record(|i| i.total_seconds += s);
+                    }
+                    if let Phase::Failed(e) = p {
+                        self.note = Some((e, Some(self.store.settings.selected.clone())));
+                    }
+                    self.launch = None;
+                    self.minimized_for_launch = false;
+                    self.refresh_recent_worlds();
+                    self.scene.act(Act::Idle);
+                }
+            }
+        } else if self.pinged.is_none_or(|t| t.elapsed().as_secs() > 60) {
+            self.pinged = Some(Instant::now());
+            for a in self.store.settings.servers.iter().map(|s| s.address.clone()).collect::<Vec<_>>() {
+                self.background(move || {
+                    let p = ping(&a);
+                    News::Ping(a, p)
+                });
+            }
+        }
+        let (biome_key, biome_style) = match self.current() {
+            Some(i) => self.custom_biome_key(&i.id, &i.biome),
+            None => ("forest".into(), "forest".into()),
+        };
+        self.scene.biome_style = biome_style;
+        self.scene.set_biome(&biome_key);
+        self.scene.motion = self.store.settings.motion;
+        let worn = self.skin();
+        self.scene.slim = match &self.editor {
+            Some(e) if worn == paint::CANVAS => e.slim,
+            _ => self.skins.iter().find(|s| s.key == worn).is_some_and(|s| s.slim),
+        };
+    }
+    /// Discord hears about the launcher, what the player is customizing, and when the game runs.
+    fn tell_discord(&mut self) {
+        if !self.store.settings.discord {
+            if self.told || self.discord.is_some() {
+                self.told = false;
+                self.last_presence = None;
+                if let Some(d) = self.discord.take() {
+                    d.clear();
+                }
+            }
+            return;
+        }
+        let details = if self.launch.is_some() && self.since.is_some() {
+            "In-game"
+        } else if self.store.settings.discord_standby && self.last_input.elapsed().as_secs() >= 300 {
+            "Standby"
+        } else if self.island_editor.is_some() {
+            "Customizing Island"
+        } else if self.scene.page == Page::Skins {
+            "Customizing Skins"
+        } else if self.scene.page == Page::Browse {
+            "Customizing Addons"
+        } else if self.scene.page == Page::Instances && self.manage.tab.is_some() {
+            "Customizing Instances"
+        } else {
+            "In the Launcher"
+        };
+        let state = if self.store.settings.discord_username {
+            self.accounts.current().map(|a| format!("@{}", a.name)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let pair = (details.to_string(), state.clone());
+        if self.told && self.last_presence.as_ref() == Some(&pair) {
+            return;
+        }
+        self.told = true;
+        self.last_presence = Some(pair);
+        let d = self.discord.get_or_insert_with(|| Discord::start(crate::config::DISCORD_APP));
+        d.set_presence(&Presence {
+            details: details.into(),
+            state,
+            since: Some(self.launcher_since),
+            large_image: "overgrove_logo".into(),
+            large_text: "Overgrove".into(),
+            button_label: "Download Overgrove".into(),
+            button_url: "https://github.com/zourfr/overgrove".into(),
+        });
+    }
+    fn place(&self, i: &Instance) -> Place {
+        Place { game: self.store.game_dir(&i.id), list: self.store.root.join("instances").join(&i.id).join("content.json"), lock: crate::modrinth::Lock::of(i) }
+    }
+    fn reload_items(&mut self) {
+        let Some(i) = self.current().cloned() else {
+            self.items.clear();
+            return;
+        };
+        let known = std::mem::take(&mut self.items);
+        self.items = self.place(&i).items();
+        if self.items_of == i.id {
+            for n in self.items.iter_mut() {
+                n.newer = known.iter().find(|k| k.file == n.file).and_then(|k| k.newer.clone());
+            }
+        }
+        self.items_of = i.id;
+    }
+    fn record(&mut self, f: impl FnOnce(&mut Instance)) {
+        let id = self.store.settings.selected.clone();
+        if let Some(i) = self.store.instances.iter_mut().find(|i| i.id == id) {
+            f(i);
+            let i = i.clone();
+            if let Err(e) = self.store.save_instance(&i) {
+                self.say(e);
+            }
+        }
+    }
+    pub fn go(&mut self, p: Page) {
+        if self.launch.is_none() {
+            // Paint that isn't saved stays on the easel.
+            if self.editor.as_ref().is_some_and(|e| e.changed) {
+                self.scene.go(Page::Skins);
+                if p != Page::Skins {
+                    self.say("Save or leave the skin you are painting first.");
+                }
+                return;
+            }
+            self.editor = None;
+            self.scene.hold = false;
+            self.trying = None;
+            self.sheet = None;
+            self.scene.go(p);
+            if matches!(p, Page::Browse | Page::Instances) {
+                self.reload_items();
+            }
+            if p == Page::Browse {
+                self.look_again();
+            }
+        }
+    }
+    fn open(&mut self, s: Sheet) {
+        match &s {
+            Sheet::Player => self.name.set(""),
+            Sheet::Import => self.look_for_profiles(),
+            Sheet::New => {
+                self.name.set("");
+                self.loader = Loader::Vanilla;
+                self.fresh = Default::default();
+                if !matches!(self.versions, Some(Ok(_))) {
+                    self.versions = None;
+                    let root = self.store.root.clone();
+                    self.background(move || News::Versions(versions(&root)));
+                }
+            }
+            Sheet::Loader(..) => self.loader = Loader::Fabric,
+            Sheet::Server(at) => {
+                let s = at.and_then(|i| self.store.settings.servers.get(i)).map(|s| (s.name.clone(), s.address.clone())).unwrap_or_default();
+                self.name.set(&s.0);
+                self.address.set(&s.1);
+            }
+            _ => {}
+        }
+        self.sheet_shown = Some(s.clone());
+        self.sheet = Some(s);
+    }
+
+    /* ---------- drawing ---------- */
+    pub fn draw(&mut self, u: &mut Ui, g: &mut Gfx) {
+        let [w, _] = u.size;
+        if u.press.is_some() || u.rpress.is_some() || u.wheel != 0.0 || !u.keys.is_empty() {
+            self.last_input = Instant::now();
+        }
+        if self.textures {
+            if let Some(i) = self.current().cloned() {
+                if !self.custom_islands.contains_key(&i.id) && island::island_path(&self.store.root, &i.id).is_file() {
+                    self.sync_custom_island(&i.id, &i.biome, g);
+                }
+            }
+        }
+        let dark = match self.store.settings.theme_mode.as_str() {
+            "light" => false,
+            "dark" => true,
+            _ => self.scene.day() < 0.5,
+        };
+        u.theme = theme_for(dark, &self.store.settings.accent);
+        u.motion = self.store.settings.motion;
+        if self.welcome.is_some() {
+            self.welcome_panel(u);
+            self.note(u);
+            return;
+        }
+        let idle = self.launch.is_none() && self.scene.act == Act::Idle;
+        let modal = self.sheet.is_some() || self.menu.is_some();
+        if u.keys.contains(&Key::Escape) {
+            if self.menu.is_some() {
+                self.menu = None;
+            } else if modal {
+                self.sheet = None;
+            } else if self.note.is_some() {
+                self.note = None;
+            } else if self.island_editor.is_some() {
+                self.island_editor = None;
+                self.scene.island_edit = false;
+            } else if self.scene.page != Page::Home {
+                self.go(Page::Home);
+            }
+        }
+        if self.island_editor.is_some() && idle {
+            (u.alpha, u.live) = (1.0, !modal);
+            self.island_editor_ui(u, g);
+            self.jobs_card(u);
+            self.note(u);
+            self.sheet(u);
+            self.menu(u);
+            return;
+        }
+        for (p, name) in [(Page::Home, "home"), (Page::Instances, "instances"), (Page::Browse, "browse"), (Page::Skins, "skins")] {
+            let on = self.scene.page == p && idle;
+            let a = u.ease(id(name) ^ 77, on as i32 as f32);
+            if a > 0.02 {
+                u.alpha = a.min(1.0);
+                u.live = on && !modal;
+                match p {
+                    Page::Home => self.home(u, g),
+                    Page::Instances => self.instances(u, g),
+                    Page::Browse => self.browse(u),
+                    Page::Skins => self.wardrobe(u, g),
+                }
+            }
+        }
+        let a = u.ease(id("bar"), idle as i32 as f32);
+        if a > 0.02 {
+            (u.alpha, u.live) = (a.min(1.0), idle && !modal);
+            self.bar(u, g);
+        }
+        self.launching(u);
+        (u.alpha, u.live) = (1.0, !modal);
+        if let Some(t) = self.waiting.clone() {
+            let t = if self.fetching && self.fetched > 0.0 { format!("Fetching Minecraft's textures from Mojang, {:.0}%", self.fetched * 100.0) } else { t };
+            let bw = if self.fetching { 0.0 } else { u.button_width("Try again", false, false) + 8.0 };
+            let tw = u.measure(&t, 15.0, false).min(w * 0.6);
+            let b = r((w - tw - bw) / 2.0 - 20.0, 92.0, tw + bw + 40.0, 48.0);
+            u.panel(b, 16.0);
+            u.text(&t, b.x + 20.0, b.y + 15.0, tw + 1.0, 15.0, false, u.theme.ink);
+            if bw > 0.0 && u.button("fetch again", r(b.x + b.w - bw - 4.0, b.y + 5.0, bw, 38.0), Kind::Quiet, None, "Try again", "", true) {
+                self.fetch_textures();
+            }
+        }
+        self.jobs_card(u);
+        self.note(u);
+        self.sheet(u);
+        self.menu(u);
+        // Drag anywhere on the scene to turn the player.
+        if self.scene.page == Page::Skins && idle && !modal {
+            if u.press.is_some() && !u.over {
+                self.drag = Some(self.scene.turn - u.mouse[0] * 0.6);
+            }
+            match self.drag {
+                Some(d) if u.down => self.scene.turn = d + u.mouse[0] * 0.6,
+                _ => self.drag = None,
+            }
+        }
+    }
+
+    fn block_icon(&self, u: &mut Ui, biome: &str, x: f32, y: f32, s: f32) {
+        let (top, side) = match biome {
+            "cherry" => ("cherry_leaves", "cherry_leaves"),
+            "desert" => ("sandstone_top", "sandstone"),
+            "reef" => ("tube_coral_block", "tube_coral_block"),
+            "deep" => ("sculk_catalyst_top", "sculk_catalyst_side"),
+            "snow" => ("snow", "grass_block_snow"),
+            _ => ("grass_block_top@79c05a", "grass_block_side@79c05a"),
+        };
+        if !self.textures {
+            return;
+        }
+        let k = s / 256.0;
+        let all = r(0.0, 0.0, 16.0, 16.0);
+        let dir = self.tex_dir.clone();
+        for (t, o, a, d, shade) in [(side, [14., 72.], [114., 58.], [0., 121.], 0.18), (side, [128., 130.], [114., -58.], [0., 121.], 0.36), (top, [128., 14.], [114., 58.], [-114., 58.], if top == "snow" { 0.07 } else { 0.0 })] {
+            u.picture(&format!("tile {t}"), || Some(tex::tile(&dir, t)), all, [x + o[0] * k, y + o[1] * k], a.map(|v| v * k), d.map(|v| v * k), shade);
+        }
+    }
+    /// Parts of a skin, laid flat. Each: source x, y, w, h, and where it goes in pixels.
+    fn skin_parts(&self, u: &mut Ui, g: &Gfx, key: &str, x: f32, y: f32, k: f32, parts: &[[f32; 6]]) {
+        for p in parts {
+            u.picture(key, || g.image(key), r(p[0], p[1], p[2], p[3]), [x + p[4] * k, y + p[5] * k], [p[2] * k, 0.0], [0.0, p[3] * k], 0.0);
+        }
+    }
+
+    fn bar(&mut self, u: &mut Ui, g: &Gfx) {
+        let t = u.theme;
+        let w = u.size[0];
+        u.icon("mark", 28.0, 35.0, 34.0, t.ink);
+        if w > 900.0 {
+            u.text("Overgrove", 74.0, 37.0, 200.0, 24.0, true, t.ink);
+        }
+        let names = [(Page::Home, "Home"), (Page::Instances, "Instances"), (Page::Browse, "Browse"), (Page::Skins, "Skins")];
+        let widths = names.map(|n| u.measure(n.1, 16.0, true) + 36.0);
+        let total: f32 = widths.iter().sum::<f32>() + 12.0;
+        let left = (w - total) / 2.0;
+        u.panel(r(left, 28.0, total, 48.0), 16.0);
+        let at = names.iter().position(|n| n.0 == self.scene.page).unwrap_or(0);
+        let px = u.ease(id("tab x"), widths[..at].iter().sum());
+        let pw = u.ease(id("tab w"), widths[at]);
+        u.fill(r(left + 6.0 + px, 34.0, pw, 36.0), 11.0, t.sunk);
+        let mut x = left + 6.0;
+        for (i, (p, n)) in names.iter().enumerate() {
+            let b = r(x, 34.0, widths[i], 36.0);
+            let k = id(n);
+            let (hover, _, chosen) = u.hit(k, b);
+            u.centred(n, b, 16.0, true, if hover || i == at { t.ink } else { t.soft });
+            u.focus_ring(k, b, 11.0);
+            if chosen {
+                self.go(*p);
+            }
+            x += widths[i];
+        }
+        u.panel(r(w - 76.0, 28.0, 48.0, 48.0), 16.0);
+        if u.button("settings", r(w - 72.0, 32.0, 40.0, 40.0), Kind::Ghost, Some("gear"), "", "Settings", true) {
+            self.open(Sheet::Settings);
+        }
+        // Whose head this is matters more once there is an account; until then it leads to the wardrobe.
+        if self.textures {
+            let b = r(w - 132.0, 28.0, 48.0, 48.0);
+            u.panel(b, 16.0);
+            let k = id("face");
+            let (hover, _, chosen) = u.hit(k, b);
+            u.named(k, "Change skin");
+            let key = self.skin();
+            self.skin_parts(u, g, &key, b.x + 10.0, b.y + 10.0, 3.5, &[[8., 8., 8., 8., 0., 0.], [40., 8., 8., 8., 0., 0.]]);
+            u.focus_ring(k, b, 16.0);
+            if hover {
+                u.tip(b, "Change skin");
+            }
+            if chosen {
+                self.go(Page::Skins);
+            }
+        }
+    }
+
+    fn home(&mut self, u: &mut Ui, _g: &Gfx) {
+        let t = u.theme;
+        let [w, h] = u.size;
+        let it = self.current().cloned();
+        let width = (w * 0.38).clamp(340.0, 440.0);
+        let big = if w < 1150.0 { 44.0 } else { 56.0 };
+        let servers: Vec<(usize, Server)> = self.store.settings.servers.iter().cloned().enumerate().take(if h < 720.0 { 2 } else { 3 }).collect();
+        // Laid out from the bottom up, so the buttons keep their place whatever the name's length.
+        let mut y = h - 36.0 - 64.0;
+        let mut x = 48.0;
+        let shown: Vec<Instance> = self.store.instances.iter().take(6).cloned().collect();
+        for i in &shown {
+            let b = r(x, y, 64.0, 64.0);
+            let k = id(&i.id) ^ 5;
+            let (hover, _, chosen) = u.hit(k, b);
+            let on = i.id == self.store.settings.selected;
+            u.named(k, &i.name);
+            u.state(k, on);
+            u.panel(b, 18.0);
+            let lift = u.ease(k ^ 3, if on || hover { 5.0 } else { 0.0 });
+            self.block_icon(u, &i.biome, b.x + 10.0, b.y + 10.0 - lift, 44.0);
+            let bar = u.ease(k ^ 4, if on { 22.0 } else { 0.0 });
+            if bar > 0.5 {
+                u.fill(r(b.x + 32.0 - bar / 2.0, b.y + 55.0, bar, 4.0), 2.0, t.leaf);
+            }
+            u.focus_ring(k, b, 18.0);
+            if hover {
+                u.tip(b, &i.name);
+            }
+            if chosen {
+                self.select(&i.id);
+            }
+            x += 72.0;
+        }
+        if !shown.is_empty() {
+            let b = r(x, y, 64.0, 64.0);
+            u.panel(b, 18.0);
+            if u.button("add", b.grow(-5.0), Kind::Ghost, Some("plus"), "", "Create an instance", true) {
+                self.open(Sheet::New);
+            }
+            y -= 30.0;
+        } else {
+            y += 64.0;
+        }
+        if let Some(inst) = &it {
+            let show_worlds = self.store.settings.show_recent_worlds && !self.recent_worlds.is_empty();
+            let worlds_take = if h < 720.0 { 2 } else { 3 };
+            let worlds: Vec<(String, u64)> = if show_worlds { self.recent_worlds.iter().take(worlds_take).cloned().collect() } else { vec![] };
+            let rows = servers.len().max(1) as f32;
+            let ph = rows * 54.0 + 16.0;
+            let panel_w = width.min(400.0);
+            let side_by_side = !worlds.is_empty() && w >= 1020.0;
+            let wh = worlds.len() as f32 * 54.0 + 16.0;
+            let block_h = if side_by_side { ph.max(wh) } else if !worlds.is_empty() { ph + wh + 14.0 } else { ph };
+            y -= block_h;
+            let p = r(48.0, y + (block_h - ph), panel_w, ph);
+            u.panel(p, 22.0);
+            for (n, (i, s)) in servers.iter().enumerate() {
+                let b = r(p.x + 8.0, p.y + 8.0 + n as f32 * 54.0, p.w - 16.0, 54.0);
+                let k = id(&s.address) ^ *i as u64;
+                let (hover, _, chosen) = u.hit(k, r(b.x, b.y, b.w - 76.0, b.h));
+                if hover {
+                    u.fill(b, 15.0, t.sunk);
+                    u.tip(b, "Edit server");
+                }
+                let (state, c) = match self.pings.get(&s.address).copied().unwrap_or(Ping::Checking) {
+                    Ping::Checking => ("Checking".into(), t.soft),
+                    Ping::Online { players, .. } => (format!("{} playing", thousands(players)), t.soft),
+                    Ping::Offline => ("Not answering".into(), t.bad),
+                };
+                u.text(&s.name, b.x + 14.0, b.y + 9.0, b.w - 104.0, 15.0, true, t.ink);
+                u.text(&state, b.x + 14.0, b.y + 29.0, b.w - 104.0, 13.0, false, c);
+                u.focus_ring(k, b, 15.0);
+                let join = format!("join{i}");
+                let pressed = u.button(&join, r(b.x + b.w - 71.0, b.y + 7.0, 64.0, 40.0), Kind::Quiet, None, "Join", "", self.textures);
+                u.named(id(&join), &format!("Join {}", s.name));
+                if pressed {
+                    let id = if self.store.instances.iter().any(|i| i.id == s.instance) { s.instance.clone() } else { self.store.settings.selected.clone() };
+                    self.start(&id, Some(s.address.clone()));
+                } else if chosen {
+                    self.open(Sheet::Server(Some(*i)));
+                }
+            }
+            if servers.is_empty() {
+                u.text("Servers and friends' worlds", p.x + 22.0, p.y + 17.0, p.w - 130.0, 15.0, true, t.ink);
+                u.text("Save one to join it from here", p.x + 22.0, p.y + 37.0, p.w - 130.0, 13.0, false, t.soft);
+                if u.button("add server", r(p.x + p.w - 87.0, p.y + 15.0, 72.0, 40.0), Kind::Quiet, None, "Add", "", true) {
+                    self.open(Sheet::Server(None));
+                }
+            }
+            if !worlds.is_empty() {
+                let wp = if side_by_side {
+                    r(p.x + p.w + 14.0, y + (block_h - wh), 300.0, wh)
+                } else {
+                    r(48.0, y, panel_w, wh)
+                };
+                u.panel(wp, 22.0);
+                for (n, (wname, wsecs)) in worlds.iter().enumerate() {
+                    let b = r(wp.x + 8.0, wp.y + 8.0 + n as f32 * 54.0, wp.w - 16.0, 54.0);
+                    u.text(wname, b.x + 14.0, b.y + 9.0, b.w - 92.0, 15.0, true, t.ink);
+                    u.text(&ago(*wsecs), b.x + 14.0, b.y + 29.0, b.w - 92.0, 13.0, false, t.soft);
+                    let wk = format!("home world {n}");
+                    if u.button(&wk, r(b.x + b.w - 71.0, b.y + 7.0, 64.0, 40.0), Kind::Quiet, None, "Play", "", self.textures) {
+                        self.start(&inst.id.clone(), Some(format!("world:{wname}")));
+                    }
+                }
+            }
+            y -= 26.0;
+        }
+        y -= 64.0;
+        let label = if it.is_some() { "Play" } else { "Create an instance" };
+        let bw = u.button_width(label, true, true);
+        if u.button("play", r(48.0, y, bw, 64.0), Kind::Primary, Some(if it.is_some() { "play" } else { "plus" }), label, "", true) {
+            match &it {
+                Some(i) => self.start(&i.id.clone(), None),
+                None => self.open(Sheet::New),
+            }
+        }
+        if let Some(i) = &it {
+            let b = r(58.0 + bw, y, 64.0, 64.0);
+            u.panel(b, 18.0);
+            if u.button("home folder", b.grow(-5.0), Kind::Ghost, Some("folder"), "", "Open folder", true) {
+                self.folder(&i.id);
+            }
+            if !servers.is_empty() {
+                let b = r(130.0 + bw, y, 64.0, 64.0);
+                u.panel(b, 18.0);
+                if u.button("more server", b.grow(-5.0), Kind::Ghost, Some("plus"), "", "Add a server", true) {
+                    self.open(Sheet::Server(None));
+                }
+            }
+        }
+        let title = it.as_ref().map_or("Start your first world".to_string(), |i| i.name.clone());
+        let line = it.as_ref().map_or("Choose a version and Overgrove fetches the rest.".to_string(), |i| format!("{}. {}.", describe(i), ago(i.last_played)));
+        let soft = if self.scene.day() < 0.5 { t.soft } else { hex(0x26352C) };
+        y -= 24.0 + 22.0;
+        u.text(&line, 48.0, y, width + 60.0, 17.0, false, soft);
+        let th = u.block_height(&title, width, big, true).min(big * 1.04 * 3.0);
+        u.block(&title, 48.0, y - 10.0 - th, width, big, true, t.ink);
+    }
+    fn folder(&mut self, id: &str) {
+        let d = self.store.game_dir(id);
+        if let Err(e) = std::fs::create_dir_all(&d) {
+            self.say(format!("That folder could not be opened: {e}"));
+        } else {
+            win::open(&d);
+        }
+    }
+
+    fn instances(&mut self, u: &mut Ui, g: &mut Gfx) {
+        let t = u.theme;
+        let [w, h] = u.size;
+        let p = r(28.0, 96.0, (w * 0.4).min(440.0), h - 124.0);
+        u.panel(p, 28.0);
+        let nw = u.button_width("New", true, false);
+        u.field("find", r(p.x + 20.0, p.y + 20.0, p.w - 50.0 - nw, 44.0), &mut self.find, "Search name, version, loader, group", Some("search"));
+        if u.button("new", r(p.x + p.w - 20.0 - nw, p.y + 20.0, nw, 44.0), Kind::Primary, Some("plus"), "New", "", true) {
+            self.open(Sheet::New);
+        }
+        let mut groups: Vec<String> = self.store.instances.iter().map(|i| i.group.trim().to_string()).filter(|g| !g.is_empty()).collect();
+        groups.sort();
+        groups.dedup();
+        if !self.group_filter.is_empty() && !groups.contains(&self.group_filter) {
+            self.group_filter.clear();
+        }
+        let mut list_top = p.y + 78.0;
+        if !groups.is_empty() {
+            let mut gx = p.x + 20.0;
+            let gy = p.y + 74.0;
+            let aw = u.measure("All", 13.0, true) + 22.0;
+            if self.choice(u, "All", r(gx, gy, aw, 30.0), self.group_filter.is_empty()) {
+                self.group_filter.clear();
+            }
+            gx += aw + 6.0;
+            for grp in &groups {
+                let gw = u.measure(grp, 13.0, true) + 22.0;
+                if gx + gw > p.x + p.w - 20.0 {
+                    break;
+                }
+                if self.choice(u, grp, r(gx, gy, gw, 30.0), self.group_filter == *grp) {
+                    self.group_filter = grp.clone();
+                }
+                gx += gw + 6.0;
+            }
+            list_top = p.y + 114.0;
+        }
+        let q = self.find.text.trim().to_lowercase();
+        let list: Vec<Instance> = self
+            .store
+            .instances
+            .iter()
+            .filter(|i| {
+                (self.group_filter.is_empty() || i.group.trim() == self.group_filter)
+                    && (q.is_empty()
+                        || i.name.to_lowercase().contains(&q)
+                        || i.version.to_lowercase().contains(&q)
+                        || i.loader.label().to_lowercase().contains(&q)
+                        || i.group.to_lowercase().contains(&q))
+            })
+            .cloned()
+            .collect();
+        let view = r(p.x + 12.0, list_top, p.w - 24.0, p.y + p.h - 12.0 - list_top);
+        if list.is_empty() {
+            let s = if self.store.instances.is_empty() { "Nothing here yet. Choose New to make your first instance." } else { "No instance matches that filter." };
+            u.block(s, view.x + 12.0, view.y + 14.0, view.w - 24.0, 15.0, false, t.soft);
+        }
+        let row_h = if self.store.settings.compact_instances { 54.0 } else { 74.0 };
+        let icon_sz = if self.store.settings.compact_instances { 34.0 } else { 48.0 };
+        let off = u.scroll("list", view, list.len() as f32 * row_h);
+        u.clip_to(Some(view));
+        for (n, i) in list.iter().enumerate() {
+            let b = r(view.x, view.y + n as f32 * row_h - off, view.w, row_h);
+            let k = id(&i.id);
+            let (hover, _, chosen) = u.hit(k, b);
+            let on = i.id == self.store.settings.selected;
+            if on || hover {
+                u.fill(b, 16.0, t.sunk);
+            }
+            self.block_icon(u, &i.biome, b.x + 12.0, b.y + (row_h - icon_sz) / 2.0, icon_sz);
+            let tx = b.x + 24.0 + icon_sz;
+            let sub = if i.group.trim().is_empty() {
+                format!("{}, {}", describe(i), lower(&ago(i.last_played)))
+            } else {
+                format!("{} · {} · {}", describe(i), i.group.trim(), lower(&ago(i.last_played)))
+            };
+            if self.store.settings.compact_instances {
+                u.text(&i.name, tx, b.y + 8.0, b.w - (tx - b.x) - 12.0, 15.0, true, t.ink);
+                u.text(&sub, tx, b.y + 28.0, b.w - (tx - b.x) - 12.0, 12.5, false, t.soft);
+            } else {
+                u.text(&i.name, tx, b.y + 16.0, b.w - (tx - b.x) - 12.0, 17.0, true, t.ink);
+                u.text(&sub, tx, b.y + 39.0, b.w - (tx - b.x) - 12.0, 14.0, false, t.soft);
+            }
+            u.focus_ring(k, b.grow(-3.0), 15.0);
+            if chosen {
+                self.select(&i.id);
+            }
+        }
+        u.clip_to(None);
+
+        let Some(i) = self.current().cloned() else { return };
+        if self.manage.tab.is_some() {
+            self.manage(u, r(p.x + p.w + 12.0, 96.0, w - p.x - p.w - 40.0, h - 124.0), &i);
+            return;
+        }
+        let iw = (w - p.w - 84.0).min(640.0);
+        let c = r(w - 28.0 - iw, h - 28.0 - 188.0, iw, 188.0);
+        u.panel(c, 28.0);
+        let pw = u.button_width("Play", true, false);
+        let mut x = c.x + c.w - 24.0 - pw;
+        if u.button("play this", r(x, c.y + 24.0, pw, 44.0), Kind::Primary, Some("play"), "Play", "", true) {
+            self.start(&i.id, None);
+        }
+        let bw_build = u.button_width("Build island", false, false);
+        x -= bw_build + 6.0;
+        if u.button("build island", r(x, c.y + 24.0, bw_build, 44.0), Kind::Quiet, None, "Build island", "Customize this island in 3D", self.textures) {
+            self.open_island_editor(g);
+        }
+        for (key, icon, tip) in [("manage", "gear", "Mods, worlds and options"), ("this folder", "folder", "Open folder"), ("remove", "trash", "Delete instance")] {
+            x -= 50.0;
+            if u.button(key, r(x, c.y + 24.0, 44.0, 44.0), Kind::Quiet, Some(icon), "", tip, true) {
+                if icon == "folder" { self.folder(&i.id) } else if icon == "gear" { self.tab(manage::Tab::Content) } else { self.open(Sheet::Remove(i.id.clone())) }
+            }
+        }
+        let tw = x - c.x - 38.0;
+        u.text(&i.name, c.x + 24.0, c.y + 20.0, tw, 22.0, true, t.ink);
+        let m = i.total_seconds / 60;
+        let total = if m == 0 { ago(i.last_played) } else if m < 60 { format!("{} played", count(m, "minute")) } else { format!("{} played", count(m / 60, "hour")) };
+        u.text(&total, c.x + 24.0, c.y + 48.0, tw, 14.0, false, t.soft);
+        let cw = (c.w - 48.0 - 30.0) / 6.0;
+        for (n, (key, name)) in PLACES.iter().enumerate() {
+            let b = r(c.x + 24.0 + n as f32 * (cw + 6.0), c.y + 88.0, cw, 78.0);
+            let k = id(key) ^ 11;
+            let (hover, _, chosen) = u.hit(k, b);
+            let on = i.biome == *key;
+            if on || hover {
+                u.fill(b, 16.0, t.sunk);
+            }
+            self.block_icon(u, key, b.x + cw / 2.0 - 20.0, b.y + 8.0, 40.0);
+            let size = if cw < 84.0 { 11.5 } else { 13.0 };
+            u.centred(name, r(b.x + 2.0, b.y + 51.0, b.w - 4.0, 20.0), size, on, if on { t.ink } else { t.soft });
+            u.focus_ring(k, b, 16.0);
+            if chosen && !on {
+                self.record(|i| i.biome = key.to_string());
+            }
+        }
+    }
+
+    fn launching(&mut self, u: &mut Ui) {
+        let on = self.launch.is_some();
+        let a = u.ease(id("launching"), on as i32 as f32);
+        if a < 0.02 {
+            return;
+        }
+        (u.alpha, u.live) = (a.min(1.0), on);
+        let t = u.theme;
+        let s = self.launch.as_ref().map(|l| l.status());
+        let playing = s.as_ref().is_some_and(|s| s.phase == Phase::Playing);
+        let title = format!("{} {}", if playing { "Playing" } else { "Opening" }, self.playing);
+        let words = if playing { "Overgrove rests until you come back.".into() } else { s.map_or(String::new(), |s| s.text) };
+        let th = u.block_height(&title, 372.0, 26.0, true);
+        let ph = th + 122.0;
+        let p = r(28.0, u.size[1] - 28.0 - ph, 420.0, ph);
+        u.panel(p, 26.0);
+        u.block(&title, p.x + 24.0, p.y + 22.0, 372.0, 26.0, true, t.ink);
+        u.text(&words, p.x + 24.0, p.y + 28.0 + th, 372.0, 15.0, false, t.soft);
+        let label = if playing { "Stop the game" } else { "Cancel" };
+        let bw = u.button_width(label, false, false);
+        if u.button("stop", r(p.x + 24.0, p.y + ph - 62.0, bw, 42.0), Kind::Quiet, None, label, "", true) {
+            if let Some(l) = &self.launch {
+                l.cancel();
+            }
+        }
+    }
+    fn note(&mut self, u: &mut Ui) {
+        if let Some(n) = &self.note {
+            if *n != self.note_shown || self.note_left <= 0.0 {
+                self.note_left = 5.0 + n.0.len() as f32 * 0.05;
+            }
+            self.note_shown = n.clone();
+        }
+        let on = self.note.is_some();
+        let a = u.ease(id("note"), on as i32 as f32);
+        if a < 0.02 {
+            return;
+        }
+        (u.alpha, u.live) = (a.min(1.0), on && self.sheet.is_none());
+        let (words, log) = self.note_shown.clone();
+        let t = u.theme;
+        let lw = if log.is_some() { u.button_width("Open log", false, false) + 6.0 } else { 0.0 };
+        let tw = u.measure(&words, 15.0, false).min(620.0 - lw - 86.0) + 1.0;
+        let hh = (u.block_height(&words, tw, 15.0, false) + 34.0).max(60.0);
+        let pw = tw + lw + 86.0;
+        let lift = u.ease(id("note lift"), if self.jobs.list.is_empty() || self.launch.is_some() { 0.0 } else { 90.0 });
+        let p = r((u.size[0] - pw) / 2.0, u.size[1] - (hh + 28.0) * a - lift, pw, hh);
+        // A failure with a log stays until it is closed; the rest leave once they can have been read.
+        if on && log.is_none() && !p.has(u.mouse) {
+            self.note_left -= u.dt;
+            if self.note_left <= 0.0 {
+                self.note = None;
+            }
+        }
+        u.fill(p.grow(6.0), 24.0, [t.ink[0], t.ink[1], t.ink[2], 0.10]);
+        u.panel(p, 18.0);
+        let text = u.block_height(&words, tw, 15.0, false);
+        u.block(&words, p.x + 22.0, p.y + (hh - text) / 2.0, tw, 15.0, false, if log.is_some() { t.bad } else { t.ink });
+        let y = p.y + (hh - 40.0) / 2.0;
+        if let Some(i) = log {
+            if u.button("log", r(p.x + pw - 54.0 - lw, y, lw - 6.0, 40.0), Kind::Quiet, None, "Open log", "", true) {
+                let l = self.store.log_path(&i);
+                if l.exists() { win::open(&l) } else { self.say("The game stopped before it wrote a log.") }
+            }
+        }
+        if u.button("close note", r(p.x + pw - 50.0, y, 40.0, 40.0), Kind::Ghost, Some("close"), "", "Close", true) {
+            self.note = None;
+        }
+    }
+
+    fn sheet(&mut self, u: &mut Ui) {
+        let on = self.sheet.is_some();
+        let a = u.ease(id("sheet"), on as i32 as f32).clamp(0.0, 1.0);
+        let Some(s) = self.sheet_shown.clone() else { return };
+        if a < 0.02 {
+            return;
+        }
+        let t = u.theme;
+        let [w, h] = u.size;
+        (u.alpha, u.live) = (a, on && self.menu.is_none());
+        u.fill(r(0.0, 0.0, w, h), 0.0, [0.03, 0.05, 0.08, 0.38]);
+        u.over = true;
+        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::Loader(..) => 256.0 };
+        let pw = match s { Sheet::New | Sheet::Settings | Sheet::Import | Sheet::Report => 540.0, _ => 480.0f32 }.min(w - 40.0);
+        let p = r((w - pw) / 2.0, (h - ph) / 2.0 + 12.0 * (1.0 - a), pw, ph);
+        u.panel(p, 28.0);
+        let (x, iw) = (p.x + 24.0, pw - 48.0);
+        let title = match &s {
+            Sheet::New => "New instance",
+            Sheet::Settings => "Settings",
+            Sheet::Optimize => "Optimize",
+            Sheet::Report => "Report a bug",
+            Sheet::Import => "Bring in an instance",
+            Sheet::Player => "Copy a player's skin",
+            Sheet::Server(None) => "Add a server",
+            Sheet::Server(Some(_)) => "Edit server",
+            Sheet::Remove(_) => "Delete this instance?",
+            Sheet::Loader(..) => "Add a mod loader?",
+        };
+        u.text(title, x, p.y + 24.0, iw - 50.0, 24.0, true, t.ink);
+        if u.button("close sheet", r(p.x + pw - 62.0, p.y + 18.0, 42.0, 42.0), Kind::Ghost, Some("close"), "", "Close", true) {
+            self.sheet = None;
+        }
+        let foot = p.y + ph - 68.0;
+        match s {
+            Sheet::New => self.new_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::Settings => self.settings_sheet(u, x, p.y + 72.0, iw, p.y + ph - 20.0),
+            Sheet::Optimize => self.optimize_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::Report => self.report_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::Import => self.import_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::Player => {
+                let enter = u.field("player", r(x, p.y + 76.0, iw, 46.0), &mut self.name, "Minecraft name or skin URL", None);
+                let ok = self.name.text.trim().len() >= 2;
+                if u.button("get player", r(x, foot, iw, 48.0), Kind::Primary, None, "Copy the skin", "", ok) || enter && ok {
+                    self.skin_by_player(self.name.text.trim().to_string());
+                }
+            }
+            Sheet::Server(at) => {
+                u.field("server name", r(x, p.y + 76.0, iw, 44.0), &mut self.name, "Name", None);
+                let enter = u.field("server address", r(x, p.y + 130.0, iw, 44.0), &mut self.address, "Address, such as play.example.com", None);
+                let ok = !self.address.text.trim().is_empty() && !self.address.text.trim().contains(char::is_whitespace);
+                u.text("Starts with the instance you have chosen now.", x, p.y + 188.0, iw, 13.0, false, t.soft);
+                let bw = if at.is_some() { iw - 116.0 } else { iw };
+                if u.button("save server", r(x, foot, bw, 48.0), Kind::Primary, None, "Save", "", ok) || (enter && ok) {
+                    let address = self.address.text.trim().to_string();
+                    let name = if self.name.text.trim().is_empty() { address.clone() } else { self.name.text.trim().to_string() };
+                    let s = Server { name, address, instance: self.store.settings.selected.clone() };
+                    match at {
+                        Some(i) if i < self.store.settings.servers.len() => self.store.settings.servers[i] = s,
+                        _ => self.store.settings.servers.insert(0, s),
+                    }
+                    self.pinged = None;
+                    self.sheet = None;
+                    self.save();
+                }
+                if let Some(i) = at {
+                    if u.button("forget server", r(x + iw - 106.0, foot, 106.0, 48.0), Kind::Quiet, None, "Remove", "", true) && i < self.store.settings.servers.len() {
+                        self.store.settings.servers.remove(i);
+                        self.sheet = None;
+                        self.save();
+                    }
+                }
+            }
+            Sheet::Loader(kind, project, title) => {
+                let n = self.current().map_or(String::new(), |i| i.name.clone());
+                u.block(&format!("{n} runs Minecraft without mods. {title} needs a loader. Fabric suits most mods."), x, p.y + 72.0, iw, 15.0, false, t.soft);
+                let mut bx = x;
+                for l in &Loader::ALL[1..] {
+                    let bw = u.measure(l.label(), 15.0, true) + 34.0;
+                    if self.choice(u, l.label(), r(bx, p.y + 124.0, bw, 42.0), self.loader == *l) {
+                        self.loader = *l;
+                    }
+                    bx += bw + 6.0;
+                }
+                if u.button("use loader", r(x, foot, iw, 48.0), Kind::Primary, None, &format!("Use {}", self.loader.label()), "", true) {
+                    let l = self.loader;
+                    self.record(|i| (i.loader, i.loader_version) = (l, None));
+                    self.sheet = None;
+                    self.install(kind, &project, &title, None);
+                }
+            }
+            Sheet::Remove(i) => {
+                let n = self.store.instances.iter().find(|x| x.id == i).map_or(String::new(), |i| i.name.clone());
+                u.block(&format!("{n} moves to the Recycle Bin, with its worlds and mods."), x, p.y + 72.0, iw, 15.0, false, t.soft);
+                let half = (iw - 8.0) / 2.0;
+                if u.button("keep", r(x, foot, half, 48.0), Kind::Quiet, None, "Keep it", "", true) {
+                    self.sheet = None;
+                }
+                if u.button("really remove", r(x + half + 8.0, foot, half, 48.0), Kind::Danger, None, "Delete", "", true) {
+                    self.sheet = None;
+                    if let Err(e) = self.store.remove(&i) {
+                        self.say(e);
+                    }
+                    let next = self.store.instances.first().map_or(String::new(), |i| i.id.clone());
+                    if self.current().is_none() {
+                        self.select(&next);
+                    }
+                }
+            }
+        }
+    }
+    /// A button that opens a list. Gives the newly chosen place in it.
+    fn dropdown(&mut self, u: &mut Ui, key: &str, b: Rect, name: &str, items: &[String], at: usize) -> Option<usize> {
+        let (k, t) = (id(key), u.theme);
+        let (hover, _, chosen) = u.hit(k, b);
+        u.fill(b, 13.0, if hover { t.hover } else { t.sunk });
+        let words = items.get(at).cloned().unwrap_or_default();
+        u.text(&words, b.x + 14.0, b.y + (b.h - 19.0) / 2.0, b.w - 46.0, 15.0, true, t.ink);
+        u.icon("down", b.x + b.w - 30.0, b.y + (b.h - 18.0) / 2.0, 18.0, t.soft);
+        u.named(k, &format!("{name}: {words}"));
+        u.focus_ring(k, b, 13.0);
+        if chosen && !items.is_empty() {
+            self.menu = Some(Menu { key: k, from: b, items: items.to_vec(), at, fresh: true });
+        }
+        self.picked.take_if(|p| p.0 == k).map(|p| p.1)
+    }
+    fn menu(&mut self, u: &mut Ui) {
+        let Some(m) = &mut self.menu else { return };
+        let fresh = std::mem::replace(&mut m.fresh, false);
+        (u.alpha, u.live) = (1.0, true);
+        let t = u.theme;
+        const ROW: f32 = 38.0;
+        let (below, above) = (u.size[1] - m.from.y - m.from.h - 20.0, m.from.y - 20.0);
+        let want = m.items.len() as f32 * ROW + 12.0;
+        let room = if want > below && above > below { above } else { below };
+        let h = want.min(room).min(420.0);
+        let y = if room == below { m.from.y + m.from.h + 6.0 } else { m.from.y - 6.0 - h };
+        let w = m.from.w.max(200.0);
+        let p = r(m.from.x.min(u.size[0] - w - 10.0), y, w, h);
+        u.fill(p.grow(7.0), 23.0, [0.0, 0.0, 0.0, 0.10]);
+        u.panel(p, 17.0);
+        u.over = true;
+        let view = r(p.x + 6.0, p.y + 6.0, p.w - 12.0, p.h - 12.0);
+        let (key, items, at) = (m.key, m.items.clone(), m.at);
+        if fresh {
+            u.scroll_to("menu", (at as f32 - 2.0).max(0.0) * ROW);
+        }
+        let off = u.scroll("menu", view, items.len() as f32 * ROW);
+        u.clip_to(Some(view));
+        let first = (off / ROW) as usize;
+        let mut done = None;
+        for (n, i) in items.iter().enumerate().skip(first).take((view.h / ROW) as usize + 2) {
+            let b = r(view.x, view.y + n as f32 * ROW - off, view.w, ROW);
+            let k = key ^ (n as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15);
+            let (hover, _, chosen) = u.hit(k, b);
+            if hover || n == at {
+                u.fill(b, 12.0, t.sunk);
+            }
+            u.text(i, b.x + 12.0, b.y + 10.0, b.w - 44.0, 15.0, n == at, t.ink);
+            if n == at {
+                u.icon("check", b.x + b.w - 28.0, b.y + 10.0, 18.0, t.leaf);
+                u.state(k, true);
+            }
+            u.focus_ring(k, b.grow(-3.0), 10.0);
+            if chosen {
+                done = Some(n);
+            }
+        }
+        u.clip_to(None);
+        if let Some(n) = done {
+            self.picked = Some((key, n));
+            self.menu = None;
+        } else if !fresh && u.click.is_some() && !p.has(u.mouse) {
+            self.menu = None;
+        }
+    }
+    fn choice(&self, u: &mut Ui, n: &str, b: Rect, on: bool) -> bool {
+        let t = u.theme;
+        let k = id(n) ^ 31;
+        let (hover, _, chosen) = u.hit(k, b);
+        if on || hover {
+            u.fill(b, 13.0, if on { t.ink } else { t.sunk });
+        }
+        u.state(k, on);
+        u.centred(n, b, 15.0, true, if on { t.panel } else { t.ink });
+        u.focus_ring(k, b, 13.0);
+        chosen
+    }
+    /// A place no other instance has yet, so they are easy to tell apart.
+    fn free_biome(&self) -> String {
+        let used = |p: &str| self.store.instances.iter().any(|i| i.biome == p);
+        PLACES.iter().map(|p| p.0).find(|p| !used(p)).unwrap_or(PLACES[self.store.instances.len() % 6].0).into()
+    }
+    /// Test steps, one a line: see main.rs.
+    pub fn script(&mut self, step: &str) {
+        let (a, b) = step.split_once(' ').unwrap_or((step, ""));
+        match a {
+            "home" => self.go(Page::Home),
+            "instances" => self.go(Page::Instances),
+            "skins" => self.go(Page::Skins),
+            "browse" => self.go(Page::Browse),
+            "find" => self.browse.text.set(b),
+            "kind" => self.kind(crate::modrinth::Kind::ALL[b.parse::<usize>().unwrap_or(0) % 5]),
+            "detail" => self.first_detail(b.parse().unwrap_or(0)),
+            "get" => self.first_install(),
+            "play" => self.start(&self.store.settings.selected.clone(), None),
+            "stop" => {
+                if let Some(l) = &self.launch {
+                    l.cancel()
+                }
+            }
+            "new" => self.open(Sheet::New),
+            "loader" => self.loader = Loader::ALL[b.parse::<usize>().unwrap_or(0) % 5],
+            "import" => self.open(Sheet::Import),
+            "optimize" => if b == "go" { self.optimize() } else if b == "undo" { self.unoptimize() } else { self.open(Sheet::Optimize) },
+            "report" => self.report(None),
+            "part" => self.part = [settings::Part::Game, settings::Part::Accounts, settings::Part::Privacy, settings::Part::About][b.parse::<usize>().unwrap_or(0) % 4],
+            "tab" => self.tab([manage::Tab::Content, manage::Tab::Worlds, manage::Tab::Pictures, manage::Tab::Log, manage::Tab::Options][b.parse::<usize>().unwrap_or(0) % 5]),
+            "check" => self.check_updates(),
+            "paint" => self.edit(Some(&self.store.settings.skin.clone())),
+            "dab" => self.dab(),
+            "rail" => self.rail = [Rail::Skins, Rail::Outfits, Rail::Capes][b.parse::<usize>().unwrap_or(0) % 3],
+            "player" => self.skin_by_player(b.into()),
+            "install" => self.begin_install(),
+            "create" => self.create(),
+            "version" => self.version = Some(b.into()),
+            "wear" => { if let Some(k) = self.skins.get(b.parse::<usize>().unwrap_or(0)).map(|s| s.key.clone()) { self.wear(&k, None) } }
+            "bring" => self.bring(b.into()),
+            "pick" => self.select(b),
+            "menu" => self.menu = Some(Menu { key: 1, from: r(500.0, 200.0, 240.0, 42.0), items: (1..40).map(|n| format!("Item {n}")).collect(), at: 4, fresh: true }),
+            "settings" => self.open(Sheet::Settings),
+            "server" => self.open(Sheet::Server(None)),
+            "close" => (self.sheet, self.note) = (None, None),
+            "biome" => self.record(|i| i.biome = b.into()),
+            "act" => self.scene.act(match b { "build" => Act::Build, "light" => Act::Light, "enter" => Act::Enter, _ => Act::Idle }),
+            "progress" => self.scene.progress = b.parse().unwrap_or(0.0),
+            _ => {}
+        }
+    }
+}
