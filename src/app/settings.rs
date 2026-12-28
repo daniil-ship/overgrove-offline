@@ -230,8 +230,20 @@ impl App {
             match s {
                 SignInStatus::Waiting { url, code } => {
                     y += u.block("Type this code on Microsoft's page. Overgrove never sees your password.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
-                    u.fill(r(x, y, iw, 76.0), 18.0, t.sunk);
-                    u.centred(&code, r(x, y, iw, 76.0), 32.0, true, t.ink);
+                    let cb = r(x, y, iw, 76.0);
+                    let k = id("auth code box");
+                    let (hover, _, chosen) = u.hit(k, cb);
+                    u.fill(cb, 18.0, if hover { t.hover } else { t.sunk });
+                    u.centred(&code, cb, 32.0, true, t.ink);
+                    u.named(k, &format!("Copy sign-in code {code}"));
+                    u.focus_ring(k, cb, 18.0);
+                    if hover {
+                        u.tip(cb, "Click to copy code");
+                    }
+                    if chosen {
+                        win::copy(&code);
+                        self.say(format!("Copied {code} to clipboard."));
+                    }
                     y += 90.0;
                     let half = (iw - 8.0) / 2.0;
                     if u.button("copy code", r(x, y, half, 46.0), Kind::Primary, None, "Copy and open page", "", true) {
@@ -392,7 +404,7 @@ impl App {
         self.later(update::look, move |a, r| match r {
             Ok(Some(n)) => {
                 if !asked {
-                    a.say(format!("Overgrove {} is ready. Update it from Settings, About.", n.version));
+                    a.say(format!("Overgrove v{} is ready. Click Update in the top bar to install it.", n.version));
                 }
                 a.newer = Some(n);
             }
@@ -401,7 +413,7 @@ impl App {
             _ => {}
         });
     }
-    fn update_now(&mut self, n: update::Newer) {
+    pub(super) fn update_now(&mut self, n: update::Newer) {
         if self.launch.is_some() {
             self.say("Stop the game first, then update.");
             return;

@@ -84,6 +84,7 @@ pub struct App {
     note_left: f32,
     sheet: Option<Sheet>,
     sheet_shown: Option<Sheet>,
+    sheet_fresh: bool,
     find: Field,
     name: Field,
     address: Field,
@@ -128,6 +129,7 @@ pub struct App {
     launcher_since: u64,
     last_presence: Option<(String, String)>,
     minimized_for_launch: bool,
+    last_update_check: Instant,
 }
 
 fn now() -> u64 {
@@ -172,9 +174,9 @@ impl App {
         let mut a = App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
             textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), since: None, recorded: true,
-            note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
+            note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             manage: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false,
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
@@ -412,6 +414,10 @@ impl App {
         self.watch_signin();
         self.watch_downloads();
         self.tell_discord();
+        if self.store.settings.updates && self.welcome.is_none() && self.launch.is_none() && self.newer.is_none() && self.last_update_check.elapsed().as_secs() >= 900 {
+            self.last_update_check = Instant::now();
+            self.look_for_update(false);
+        }
         if let Some(l) = self.launch.clone() {
             let s = l.status();
             self.scene.progress = s.progress;
@@ -596,6 +602,7 @@ impl App {
         }
         self.sheet_shown = Some(s.clone());
         self.sheet = Some(s);
+        self.sheet_fresh = true;
     }
 
     /* ---------- drawing ---------- */
@@ -728,6 +735,31 @@ impl App {
         u.icon("mark", 28.0, 35.0, 34.0, t.ink);
         if w > 900.0 {
             u.text("Overgrove", 74.0, 37.0, 200.0, 24.0, true, t.ink);
+            let vx = 74.0 + u.measure("Overgrove", 24.0, true) + 10.0;
+            if let Some(n) = self.newer.clone() {
+                let label = format!("Update v{}", n.version);
+                let uw = u.measure(&label, 12.5, true) + 20.0;
+                if u.button("top update", r(vx, 37.0, uw, 30.0), Kind::Primary, None, &label, "Download and install update now", !self.busy("update")) {
+                    self.update_now(n);
+                }
+            } else {
+                let ver = format!("v{}", crate::config::VERSION);
+                let vw = u.measure(&ver, 12.5, true) + 16.0;
+                let vb = r(vx, 39.0, vw, 26.0);
+                let vk = id("top version");
+                let (hover, _, chosen) = u.hit(vk, vb);
+                if hover {
+                    u.fill(vb, 9.0, t.sunk);
+                    u.tip(vb, "Overgrove version — click for updates");
+                }
+                u.centred(&ver, vb, 12.5, true, t.soft);
+                u.named(vk, &format!("Overgrove {ver}, open About settings"));
+                u.focus_ring(vk, vb, 9.0);
+                if chosen {
+                    self.part = settings::Part::About;
+                    self.open(Sheet::Settings);
+                }
+            }
         }
         let names = [(Page::Home, "Home"), (Page::Instances, "Instances"), (Page::Browse, "Browse"), (Page::Skins, "Skins")];
         let widths = names.map(|n| u.measure(n.1, 16.0, true) + 36.0);
@@ -1132,6 +1164,7 @@ impl App {
 
     fn sheet(&mut self, u: &mut Ui) {
         let on = self.sheet.is_some();
+        let fresh = std::mem::replace(&mut self.sheet_fresh, false);
         let a = u.ease(id("sheet"), on as i32 as f32).clamp(0.0, 1.0);
         let Some(s) = self.sheet_shown.clone() else { return };
         if a < 0.02 {
@@ -1240,6 +1273,9 @@ impl App {
                 }
             }
         }
+        if !fresh && on && self.menu.is_none() && u.click.is_some_and(|began| !p.has(began) && !p.has(u.mouse)) {
+            self.sheet = None;
+        }
     }
     /// A button that opens a list. Gives the newly chosen place in it.
     fn dropdown(&mut self, u: &mut Ui, key: &str, b: Rect, name: &str, items: &[String], at: usize) -> Option<usize> {
@@ -1275,7 +1311,8 @@ impl App {
         let view = r(p.x + 6.0, p.y + 6.0, p.w - 12.0, p.h - 12.0);
         let (key, items, at) = (m.key, m.items.clone(), m.at);
         if fresh {
-            u.scroll_to("menu", (at as f32 - 2.0).max(0.0) * ROW);
+            let target = if at < items.len() { (at as f32 - 2.0).max(0.0) * ROW } else { 0.0 };
+            u.scroll_to("menu", target);
         }
         let off = u.scroll("menu", view, items.len() as f32 * ROW);
         u.clip_to(Some(view));
