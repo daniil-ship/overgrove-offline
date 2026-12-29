@@ -48,6 +48,15 @@ impl Loader {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub started: u64,
+    pub seconds: u64,
+    pub crashed: bool,
+    #[serde(default)]
+    pub summary: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Instance {
     pub id: String,
@@ -64,6 +73,8 @@ pub struct Instance {
     pub last_played: u64,
     #[serde(default)]
     pub total_seconds: u64,
+    #[serde(default)]
+    pub sessions: Vec<SessionRecord>,
     /// None = use Settings.
     #[serde(default)]
     pub memory_mb: Option<u32>,
@@ -216,6 +227,7 @@ impl Store {
             group: String::new(),
             last_played: 0,
             total_seconds: 0,
+            sessions: Vec::new(),
             memory_mb: None,
             java: None,
             jvm_args: String::new(),

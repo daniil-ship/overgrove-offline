@@ -9,6 +9,7 @@ mod math;
 mod modrinth;
 mod net;
 mod report;
+mod schematic;
 mod setup;
 mod scene;
 mod tex;

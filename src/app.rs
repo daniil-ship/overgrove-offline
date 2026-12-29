@@ -131,6 +131,7 @@ pub struct App {
     last_presence: Option<(String, String)>,
     minimized_for_launch: bool,
     browsing_while_playing: bool,
+    launch_started: u64,
     last_update_check: Instant,
 }
 
@@ -178,7 +179,7 @@ impl App {
             textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), since: None, recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             manage: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, browsing_while_playing: false, last_update_check: Instant::now(),
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, browsing_while_playing: false, launch_started: 0, last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
@@ -337,6 +338,16 @@ impl App {
                     Some(file) => self.apply_imported_island(file, gfx),
                     None => self.say("That JSON file isn't a valid Overgrove island."),
                 },
+                "schem" | "schematic" | "litematic" => {
+                    let biome = self.current().map_or("forest", |i| if i.biome.is_empty() { "forest" } else { i.biome.as_str() }).to_string();
+                    match crate::schematic::load_schematic(&p, &biome) {
+                        Ok((file, count)) => {
+                            self.apply_imported_island(file, gfx);
+                            self.say(format!("Imported {count} blocks from schematic."));
+                        }
+                        Err(e) => self.say(e),
+                    }
+                }
                 _ => self.say(format!("Unsupported file type: {}", p.display())),
             }
         }
@@ -373,6 +384,7 @@ impl App {
         self.playing = i.name.clone();
         self.minimized_for_launch = false;
         self.browsing_while_playing = false;
+        self.launch_started = now();
         (self.note, self.sheet, self.trying, self.editor, self.island_editor) = (None, None, None, None, None);
         self.scene.island_edit = false;
         self.scene.hold = false;
@@ -466,12 +478,22 @@ impl App {
                     }
                 }
                 p => {
-                    if self.since.is_some() {
-                        let s = l.seconds_played();
-                        self.record(|i| i.total_seconds += s);
-                    }
-                    if let Phase::Failed(e) = p {
-                        self.note = Some((e, Some(self.store.settings.selected.clone())));
+                    let played_secs = if self.since.is_some() { l.seconds_played() } else { 0 };
+                    let (crashed, summary) = match &p {
+                        Phase::Failed(e) => {
+                            let summary = e.clone();
+                            self.note = Some((e.clone(), Some(self.store.settings.selected.clone())));
+                            (true, summary)
+                        }
+                        _ => (false, String::new()),
+                    };
+                    if self.since.is_some() || crashed {
+                        let started = self.launch_started;
+                        self.record(|i| {
+                            i.total_seconds += played_secs;
+                            i.sessions.insert(0, overgrove_core::SessionRecord { started, seconds: played_secs, crashed, summary });
+                            i.sessions.truncate(20);
+                        });
                     }
                     self.launch = None;
                     self.minimized_for_launch = false;
@@ -489,12 +511,17 @@ impl App {
                 });
             }
         }
-        let (biome_key, biome_style) = match self.current() {
-            Some(i) => self.custom_biome_key(&i.id, &i.biome),
-            None => ("forest".into(), "forest".into()),
+        let (biome_key, biome_style, spawn) = match self.current() {
+            Some(i) => {
+                let (k, st) = self.custom_biome_key(&i.id, &i.biome);
+                let sp = self.custom_islands.get(&i.id).and_then(|f| f.spawn);
+                (k, st, sp)
+            }
+            None => ("forest".into(), "forest".into(), None),
         };
         self.scene.biome_style = biome_style;
         self.scene.set_biome(&biome_key);
+        self.scene.set_spawn(spawn);
         self.scene.motion = self.store.settings.motion;
         let worn = self.skin();
         self.scene.slim = match &self.editor {
@@ -969,8 +996,14 @@ impl App {
             if u.button("home folder", b.grow(-5.0), Kind::Ghost, Some("folder"), "", "Open folder", true) {
                 self.folder(&i.id);
             }
+            let sb = r(130.0 + bw, y, 64.0, 64.0);
+            u.panel(sb, 18.0);
+            if u.button("home shots", sb.grow(-5.0), Kind::Ghost, Some("paint"), "", "Screenshots & Resource Packs", true) {
+                self.go(Page::Instances);
+                self.tab(manage::Tab::Pictures);
+            }
             if !servers.is_empty() {
-                let b = r(130.0 + bw, y, 64.0, 64.0);
+                let b = r(202.0 + bw, y, 64.0, 64.0);
                 u.panel(b, 18.0);
                 if u.button("more server", b.grow(-5.0), Kind::Ghost, Some("plus"), "", "Add a server", true) {
                     self.open(Sheet::Server(None));

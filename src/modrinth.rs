@@ -280,14 +280,14 @@ impl Place {
         fs::write(&t, serde_json::to_vec_pretty(items).unwrap_or_default()).map_err(e)?;
         fs::rename(&t, &self.list).map_err(e)
     }
-    fn change(&self, f: impl FnOnce(&mut Vec<Item>)) -> Result<(), String> {
+    pub(crate) fn change(&self, f: impl FnOnce(&mut Vec<Item>)) -> Result<(), String> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = self.read();
         f(&mut l);
         self.write(&l)
     }
-    fn path(&self, i: &Item) -> PathBuf {
+    pub(crate) fn path(&self, i: &Item) -> PathBuf {
         let p = self.game.join(&i.file);
         let mut o = p.clone().into_os_string();
         o.push(OFF);

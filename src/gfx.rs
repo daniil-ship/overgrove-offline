@@ -299,8 +299,8 @@ impl Gfx {
         self.upload_tiles();
         Ok(())
     }
-    pub fn set_custom_island(&mut self, key: &str, biome: &str, edits: &[IslandEdit]) -> Result<()> {
-        let i = island_with_edits(biome, edits, &mut self.tiles);
+    pub fn set_custom_island(&mut self, key: &str, biome: &str, edits: &[IslandEdit], replace: bool) -> Result<()> {
+        let i = island_with_edits(biome, edits, replace, &mut self.tiles);
         self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)? });
         self.upload_tiles();
         Ok(())

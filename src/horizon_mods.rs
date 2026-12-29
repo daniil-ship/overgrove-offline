@@ -82,6 +82,101 @@ pub fn download_and_verify(file: &HorizonFile, dest: &Path, tick: &dyn Fn(u64) -
     Ok(())
 }
 
+pub fn check_updates(place: &crate::modrinth::Place) -> Result<Vec<crate::modrinth::Item>, String> {
+    let mut items = place.items();
+    if items.is_empty() {
+        return Ok(items);
+    }
+    let index = fetch_index()?;
+    for item in items.iter_mut() {
+        let fname = Path::new(&item.file).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let proj = index.projects.iter().find(|p| {
+            (!item.project.is_empty() && p.id == item.project)
+                || p.versions.iter().any(|v| v.file.name.eq_ignore_ascii_case(fname))
+        });
+        let Some(p) = proj else { continue };
+        let Some(latest) = p.versions.first() else { continue };
+        if item.project.is_empty() {
+            item.project = p.id.clone();
+            item.title = p.name.clone();
+            item.icon = p.icon.clone();
+        }
+        let same_ver = !item.version.is_empty() && item.version == latest.version;
+        let same_file = fname.eq_ignore_ascii_case(&latest.file.name);
+        if !same_ver && !same_file {
+            item.newer = Some(Box::new(crate::modrinth::Version {
+                id: latest.version.clone(),
+                project_id: p.id.clone(),
+                version_number: latest.version.clone(),
+                version_type: "release".into(),
+                date_published: latest.published.clone(),
+                game_versions: vec![],
+                loaders: vec![],
+                files: vec![crate::modrinth::File {
+                    url: latest.file.url.clone(),
+                    filename: latest.file.name.clone(),
+                    primary: true,
+                    size: latest.file.size,
+                    hashes: crate::modrinth::Hashes { sha1: String::new(), sha512: String::new() },
+                }],
+                dependencies: vec![],
+            }));
+        }
+    }
+    Ok(items)
+}
+
+pub fn update_item(
+    place: &crate::modrinth::Place,
+    item: &crate::modrinth::Item,
+    newer: &crate::modrinth::Version,
+    tick: &dyn Fn(&str, f32) -> bool,
+) -> Result<(), String> {
+    let file = newer.file()?;
+    if !tick(&format!("Downloading {}", item.title), 0.2) {
+        return Err(net::CANCELLED.into());
+    }
+    let old_path = place.path(item);
+    let folder = Path::new(&item.file).parent().unwrap_or_else(|| Path::new("mods"));
+    let new_rel = format!("{}/{}", folder.to_string_lossy().replace('\\', "/"), file.filename);
+    let mut dest = place.game.join(&new_rel);
+    if item.off {
+        let mut os = dest.into_os_string();
+        os.push(".disabled");
+        dest = os.into();
+    }
+    let hfile = HorizonFile {
+        name: file.filename.clone(),
+        url: file.url.clone(),
+        size: file.size,
+        sha256: String::new(),
+    };
+    download_and_verify(&hfile, &dest, &|done| tick(&format!("Downloading {}", item.title), 0.2 + 0.7 * (done as f32 / file.size.max(1) as f32).min(1.0)))?;
+    if old_path != dest && old_path.exists() {
+        let _ = fs::remove_file(&old_path);
+    }
+    place.change(|list| {
+        list.retain(|x| x.file != item.file && x.file != new_rel);
+        list.push(crate::modrinth::Item {
+            kind: item.kind,
+            project: newer.project_id.clone(),
+            version: newer.id.clone(),
+            title: item.title.clone(),
+            file: new_rel.clone(),
+            url: file.url.clone(),
+            sha1: String::new(),
+            sha512: String::new(),
+            size: file.size,
+            number: newer.version_number.clone(),
+            icon: item.icon.clone(),
+            off: item.off,
+            newer: None,
+        });
+    })?;
+    let _ = tick("Updated", 1.0);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

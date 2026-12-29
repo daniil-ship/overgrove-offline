@@ -15,6 +15,7 @@ pub enum Tool {
     Paint,
     Erase,
     Pick,
+    Spawn,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,8 @@ pub struct Material {
 pub struct IslandEditor {
     pub instance_id: String,
     pub base_biome: String,
+    pub replace: bool,
+    pub spawn: Option<[i32; 3]>,
     pub edits: Vec<IslandEdit>,
     pub undo: Vec<Vec<IslandEdit>>,
     pub redo: Vec<Vec<IslandEdit>>,
@@ -262,7 +265,8 @@ impl IslandEditor {
                         if p[0].abs() > 16 || p[2].abs() > 16 || !(-18..=16).contains(&p[1]) {
                             continue;
                         }
-                        if !block.is_empty() && (0..=1).contains(&p[0]) && (0..=1).contains(&p[1]) && (0..=1).contains(&p[2]) {
+                        let sp = self.spawn.unwrap_or([0, 0, 0]);
+                        if !block.is_empty() && p[0] == sp[0] && p[2] == sp[2] && (sp[1] + 1..=sp[1] + 2).contains(&p[1]) {
                             continue;
                         }
                         self.edits.retain(|e| !(e.x == p[0] && e.y == p[1] && e.z == p[2]));
@@ -291,14 +295,16 @@ impl App {
             return;
         }
         if let Some(file) = load_island(&self.store.root, id) {
-            if !file.edits.is_empty() {
+            if !file.edits.is_empty() || file.replace || file.spawn.is_some() {
                 let biome = if file.biome.is_empty() { if base.is_empty() { "forest" } else { base } } else { &file.biome };
-                if g.set_custom_island(&format!("custom:{id}"), biome, &file.edits).is_ok() {
+                if g.set_custom_island(&format!("custom:{id}"), biome, &file.edits, file.replace).is_ok() {
+                    self.scene.set_spawn(file.spawn);
                     self.custom_islands.insert(id.to_string(), file);
                     return;
                 }
             }
         }
+        self.scene.set_spawn(None);
         self.custom_islands.remove(id);
     }
 
@@ -310,14 +316,17 @@ impl App {
             .map(|f| f.biome.clone())
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| if i.biome.is_empty() { "forest".into() } else { i.biome.clone() });
-        let edits = existing.map(|f| f.edits).unwrap_or_default();
-        let _ = g.set_custom_island(&format!("custom:{}", i.id), &base_biome, &edits);
+        let (replace, spawn, edits) = existing.map_or((false, None, Vec::new()), |f| (f.replace, f.spawn, f.edits));
+        let _ = g.set_custom_island(&format!("custom:{}", i.id), &base_biome, &edits, replace);
+        self.scene.set_spawn(spawn);
         let materials = scan_materials(&self.tex_dir);
         let selected = materials.first().map_or_else(|| "grass_block".into(), |m| m.id.clone());
         let recent = materials.iter().take(6).map(|m| m.id.clone()).collect();
         self.island_editor = Some(IslandEditor {
             instance_id: i.id,
             base_biome,
+            replace,
+            spawn,
             edits,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -343,21 +352,24 @@ impl App {
             return;
         };
         let biome = if file.biome.is_empty() { if i.biome.is_empty() { "forest".into() } else { i.biome.clone() } } else { file.biome.clone() };
-        let saved = IslandFile { version: 1, biome: biome.clone(), edits: file.edits };
+        let saved = IslandFile { version: 1, biome: biome.clone(), replace: file.replace, spawn: file.spawn, edits: file.edits };
         if let Err(e) = save_island(&self.store.root, &i.id, &saved) {
             self.say(e);
             return;
         }
         self.record(|inst| inst.biome = biome.clone());
-        let _ = g.set_custom_island(&format!("custom:{}", i.id), &biome, &saved.edits);
+        let _ = g.set_custom_island(&format!("custom:{}", i.id), &biome, &saved.edits, saved.replace);
+        self.scene.set_spawn(saved.spawn);
         if let Some(ed) = &mut self.island_editor {
             if ed.instance_id == i.id {
                 ed.push_undo();
                 ed.base_biome = biome;
+                ed.replace = saved.replace;
+                ed.spawn = saved.spawn;
                 ed.edits = saved.edits.clone();
             }
         }
-        if saved.edits.is_empty() {
+        if saved.edits.is_empty() && !saved.replace && saved.spawn.is_none() {
             self.custom_islands.remove(&i.id);
         } else {
             self.custom_islands.insert(i.id, saved);
@@ -367,13 +379,14 @@ impl App {
 
     fn commit_island_edits(&mut self, g: &mut Gfx) {
         let Some(ed) = &self.island_editor else { return };
-        let file = IslandFile { version: 1, biome: ed.base_biome.clone(), edits: ed.edits.clone() };
+        let file = IslandFile { version: 1, biome: ed.base_biome.clone(), replace: ed.replace, spawn: ed.spawn, edits: ed.edits.clone() };
         if let Err(e) = save_island(&self.store.root, &ed.instance_id, &file) {
             self.say(e);
             return;
         }
-        let _ = g.set_custom_island(&format!("custom:{}", ed.instance_id), &ed.base_biome, &ed.edits);
-        if ed.edits.is_empty() {
+        let _ = g.set_custom_island(&format!("custom:{}", ed.instance_id), &ed.base_biome, &ed.edits, ed.replace);
+        self.scene.set_spawn(ed.spawn);
+        if ed.edits.is_empty() && !ed.replace && ed.spawn.is_none() {
             self.custom_islands.remove(&ed.instance_id);
         } else {
             self.custom_islands.insert(ed.instance_id.clone(), file);
@@ -460,8 +473,8 @@ impl App {
                 let mut y = p.y + 110.0;
                 // Tool selector
                 let mut tool_x = x;
-                for (tool, label) in [(Tool::Place, "Place"), (Tool::Paint, "Paint"), (Tool::Erase, "Erase"), (Tool::Pick, "Pick")] {
-                    let bw = u.measure(label, 13.0, true) + 20.0;
+                for (tool, label) in [(Tool::Place, "Place"), (Tool::Paint, "Paint"), (Tool::Erase, "Erase"), (Tool::Pick, "Pick"), (Tool::Spawn, "Spawn")] {
+                    let bw = u.measure(label, 12.5, true) + 16.0;
                     if self.choice(u, label, r(tool_x, y, bw, 32.0), ed.tool == tool) {
                         ed.tool = tool;
                     }
@@ -650,16 +663,39 @@ impl App {
                     }
                     if u.button(key, r(px, y, bw, 36.0), Kind::Quiet, None, label, "", true) {
                         ed.push_undo();
+                        ed.replace = false;
                         ed.edits = match key {
                             "preset flat" => flat_platform_edits(&ed.base_biome),
                             "preset clear" => clear_above_ground_edits(&ed.base_biome),
-                            _ => Vec::new(),
+                            _ => {
+                                ed.spawn = None;
+                                self.scene.set_spawn(None);
+                                Vec::new()
+                            }
                         };
                         do_commit = true;
                     }
                     px += bw + 6.0;
                 }
                 y += 52.0;
+
+                u.text("Player Standing Block", x, y, iw, 15.0, true, t.ink);
+                y += 22.0;
+                let spawn_label = ed.spawn.map_or_else(|| "Default (0, 0, 0)".into(), |[sx, sy, sz]| format!("Standing on ({sx}, {sy}, {sz})"));
+                u.text(&spawn_label, x, y, iw, 13.5, false, t.soft);
+                y += 24.0;
+                let pbw = u.button_width("Pick Block", false, false);
+                if u.button("pick spawn block", r(x, y, pbw, 36.0), Kind::Quiet, None, "Pick Block", "", true) {
+                    ed.tab = EditorTab::Materials;
+                    ed.tool = Tool::Spawn;
+                }
+                let rbw = u.button_width("Reset Spawn", false, false);
+                if u.button("reset spawn block", r(x + pbw + 8.0, y, rbw, 36.0), Kind::Quiet, None, "Reset Spawn", "", ed.spawn.is_some()) {
+                    ed.spawn = None;
+                    self.scene.set_spawn(None);
+                    do_commit = true;
+                }
+                y += 50.0;
 
                 u.text("Sky Preview", x, y, iw, 15.0, true, t.ink);
                 y += 26.0;
@@ -695,14 +731,14 @@ impl App {
                 }
                 y += 52.0;
 
-                u.text("Share & Backup", x, y, iw, 15.0, true, t.ink);
+                u.text("Share & Schematic", x, y, iw, 15.0, true, t.ink);
                 y += 26.0;
                 let ew = u.button_width("Export (.json)", false, false);
                 if u.button("custom export", r(x, y, ew, 38.0), Kind::Quiet, None, "Export (.json)", "", true) {
                     do_export = true;
                 }
-                let imw = u.button_width("Import (.json)", false, false);
-                if u.button("custom import", r(x + ew + 8.0, y, imw, 38.0), Kind::Quiet, None, "Import (.json)", "", true) {
+                let imw = u.button_width("Import Schematic / .json", false, false);
+                if u.button("custom import", r(x + ew + 8.0, y, imw, 38.0), Kind::Quiet, None, "Import Schematic / .json", "", true) {
                     do_import = true;
                 }
                 y += 50.0;
@@ -756,7 +792,7 @@ impl App {
             if ed.drag_start.is_some() && !ed.orbiting && !u.over {
                 let ndc = [click[0] / w * 2.0 - 1.0, 1.0 - click[1] / h * 2.0];
                 let ray = self.scene.ray(ndc);
-                if let Some((hit, adj, picked)) = raycast_island_with_block(&ed.base_biome, &ed.edits, self.scene.eye, ray) {
+                if let Some((hit, adj, picked)) = raycast_island_with_block(&ed.base_biome, &ed.edits, ed.replace, self.scene.eye, ray) {
                     match ed.tool {
                         Tool::Place => {
                             let mat = ed.selected.clone();
@@ -793,6 +829,12 @@ impl App {
                                 ed.tool = Tool::Place;
                             }
                         }
+                        Tool::Spawn => {
+                            ed.spawn = Some(hit);
+                            do_commit = true;
+                            self.scene.set_spawn(Some(hit));
+                            self.say(format!("Player will stand on ({}, {}, {}).", hit[0], hit[1], hit[2]));
+                        }
                     }
                 }
             }
@@ -803,7 +845,7 @@ impl App {
             if ed.rdrag_start.is_some() && !ed.orbiting && !u.over {
                 let ndc = [rclick[0] / w * 2.0 - 1.0, 1.0 - rclick[1] / h * 2.0];
                 let ray = self.scene.ray(ndc);
-                if let Some((hit, _adj, _)) = raycast_island_with_block(&ed.base_biome, &ed.edits, self.scene.eye, ray) {
+                if let Some((hit, _adj, _)) = raycast_island_with_block(&ed.base_biome, &ed.edits, ed.replace, self.scene.eye, ray) {
                     ed.push_undo();
                     if ed.set_voxel(hit, "") {
                         do_commit = true;
@@ -816,7 +858,7 @@ impl App {
             ed.orbiting = false;
         }
 
-        let export_file = IslandFile { version: 1, biome: ed.base_biome.clone(), edits: ed.edits.clone() };
+        let export_file = IslandFile { version: 1, biome: ed.base_biome.clone(), replace: ed.replace, spawn: ed.spawn, edits: ed.edits.clone() };
         self.island_editor = Some(ed);
 
         if let Some(b) = biome_changed {
@@ -841,10 +883,26 @@ impl App {
             }
         }
         if do_import {
-            if let Some(from) = win::pick(self.hwnd, "Import custom island", "Overgrove island (*.json)|*.json") {
-                match std::fs::read(&from).ok().and_then(|b| serde_json::from_slice::<IslandFile>(&b).ok()) {
-                    Some(file) => self.apply_imported_island(file, g),
-                    None => self.say("That file isn't a valid Overgrove island."),
+            if let Some(from) = win::pick(
+                self.hwnd,
+                "Import schematic or island",
+                "Schematics & Islands (*.schem;*.schematic;*.litematic;*.json)|*.schem;*.schematic;*.litematic;*.json",
+            ) {
+                let ext = from.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if ext == "json" {
+                    match std::fs::read(&from).ok().and_then(|b| serde_json::from_slice::<IslandFile>(&b).ok()) {
+                        Some(file) => self.apply_imported_island(file, g),
+                        None => self.say("That file isn't a valid Overgrove island."),
+                    }
+                } else {
+                    let biome = self.current().map_or("forest", |i| if i.biome.is_empty() { "forest" } else { i.biome.as_str() }).to_string();
+                    match crate::schematic::load_schematic(&from, &biome) {
+                        Ok((file, count)) => {
+                            self.apply_imported_island(file, g);
+                            self.say(format!("Imported {count} blocks from schematic."));
+                        }
+                        Err(e) => self.say(e),
+                    }
                 }
             }
         }

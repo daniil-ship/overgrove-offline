@@ -235,6 +235,16 @@ fn index(x: i32, y: i32, z: i32) -> Option<usize> {
     (x.abs() <= R && z.abs() <= R && (LOW..=HIGH).contains(&y)).then(|| (((y - LOW) * N + z + R) * N + x + R) as usize)
 }
 impl World {
+    fn empty() -> World {
+        let mut w = World {
+            cells: vec![0; (N * N * (HIGH - LOW + 1)) as usize],
+            types: Vec::new(),
+            ids: HashMap::new(),
+            falls: Vec::new(),
+        };
+        w.id("", Kind::Cube, "", "");
+        w
+    }
     fn id(&mut self, name: &str, kind: Kind, top: &str, bottom: &str) -> u8 {
         if let Some(i) = self.ids.get(name) {
             return *i;
@@ -645,6 +655,10 @@ pub struct IslandEdit {
 pub struct IslandFile {
     pub version: u32,
     pub biome: String,
+    #[serde(default)]
+    pub replace: bool,
+    #[serde(default)]
+    pub spawn: Option<[i32; 3]>,
     pub edits: Vec<IslandEdit>,
 }
 
@@ -741,8 +755,8 @@ fn apply_edits(w: &mut World, edits: &[IslandEdit]) {
     }
 }
 
-pub fn raycast_island_with_block(biome: &str, edits: &[IslandEdit], origin: [f32; 3], dir: [f32; 3]) -> Option<([i32; 3], [i32; 3], String)> {
-    let mut w = generate(biome);
+pub fn raycast_island_with_block(biome: &str, edits: &[IslandEdit], replace: bool, origin: [f32; 3], dir: [f32; 3]) -> Option<([i32; 3], [i32; 3], String)> {
+    let mut w = if replace { World::empty() } else { generate(biome) };
     apply_edits(&mut w, edits);
     let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     if len < 1e-6 {
@@ -847,11 +861,11 @@ pub struct Island {
 }
 
 pub fn island(biome: &str, tiles: &mut Tiles) -> Island {
-    island_with_edits(biome, &[], tiles)
+    island_with_edits(biome, &[], false, tiles)
 }
 
-pub fn island_with_edits(biome: &str, edits: &[IslandEdit], tiles: &mut Tiles) -> Island {
-    let mut w = generate(biome);
+pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles: &mut Tiles) -> Island {
+    let mut w = if replace { World::empty() } else { generate(biome) };
     apply_edits(&mut w, edits);
     let mut out = Island::default();
     let layers: Vec<[u16; 3]> = w
@@ -1000,14 +1014,17 @@ mod tests {
         let f = IslandFile {
             version: 1,
             biome: "forest".into(),
+            replace: false,
+            spawn: Some([2, 0, 2]),
             edits: vec![IslandEdit { x: 2, y: 0, z: 2, block: "stone".into() }],
         };
         let json = serde_json::to_string(&f).unwrap();
         let back: IslandFile = serde_json::from_str(&json).unwrap();
         assert_eq!(back.biome, "forest");
+        assert_eq!(back.spawn, Some([2, 0, 2]));
         assert_eq!(back.edits, f.edits);
 
-        let picked = raycast_island_with_block("forest", &back.edits, [2.5, 10.0, 2.5], [0.0, -1.0, 0.0]).unwrap();
+        let picked = raycast_island_with_block("forest", &back.edits, false, [2.5, 10.0, 2.5], [0.0, -1.0, 0.0]).unwrap();
         assert_eq!(picked.0, [2, 0, 2]);
         assert_eq!(picked.1, [2, 1, 2]);
         assert_eq!(picked.2, "stone");

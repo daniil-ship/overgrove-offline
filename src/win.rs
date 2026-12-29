@@ -68,6 +68,66 @@ pub fn copy(s: &str) -> bool {
         ok
     }
 }
+pub fn copy_image(path: &Path) -> bool {
+    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let Ok(mut reader) = decoder.read_info() else { return false };
+    let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let Ok(info) = reader.next_frame(&mut buf) else { return false };
+    let (w, h) = (info.width, info.height);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+        png::ColorType::Rgb => buf[..info.buffer_size()].chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf[..info.buffer_size()].chunks_exact(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+        png::ColorType::Grayscale => buf[..info.buffer_size()].iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return false,
+    };
+    let hdr = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w as i32,
+        biHeight: h as i32,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: w * h * 4,
+        ..Default::default()
+    };
+    let total = size_of::<BITMAPINFOHEADER>() + (w * h * 4) as usize;
+    unsafe {
+        let Ok(m) = GlobalAlloc(GMEM_MOVEABLE, total) else { return false };
+        let p = GlobalLock(m) as *mut u8;
+        if p.is_null() {
+            let _ = GlobalFree(Some(m));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(&hdr as *const _ as *const u8, p, size_of::<BITMAPINFOHEADER>());
+        let dst = std::slice::from_raw_parts_mut(p.add(size_of::<BITMAPINFOHEADER>()), (w * h * 4) as usize);
+        for y in 0..h as usize {
+            let src_row = &rgba[(h as usize - 1 - y) * w as usize * 4..(h as usize - y) * w as usize * 4];
+            let dst_row = &mut dst[y * w as usize * 4..(y + 1) * w as usize * 4];
+            for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+        }
+        let _ = GlobalUnlock(m);
+        if OpenClipboard(None).is_err() {
+            let _ = GlobalFree(Some(m));
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = SetClipboardData(8 /* CF_DIB */, Some(HANDLE(m.0))).is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
 /// Year, month, day, hour, minute in the player's own time.
 pub fn local(t: std::time::SystemTime) -> [u16; 5] {
     use windows::Win32::{Foundation::FILETIME, System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}};

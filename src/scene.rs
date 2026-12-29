@@ -100,6 +100,7 @@ pub struct Scene {
     pub orbit_pitch: f32,
     pub orbit_dist: f32,
     pub orbit_target: [f32; 3],
+    pub spawn: [f32; 3],
     /// The world being swept away, while it is still visible.
     pub old: Option<String>,
     wave: f32,
@@ -132,7 +133,7 @@ impl Scene {
         let i = shift([0.0; 3]);
         Scene {
             page: Page::Home, act: Act::Idle, progress: 0.0, motion, hour: 12.0, pointer: [0.0; 2], turn: 0.0, size: [1280.0, 800.0], clock: 0.0,
-            biome: biome.into(), biome_style: biome.into(), slim: false, hold: false, preview_pose: PreviewPose::Idle, preview_paused: false, preview_clock: 0.4, island_edit: false, orbit_yaw: -35.0, orbit_pitch: 28.0, orbit_dist: 48.0, orbit_target: [0.5, 0.5, 0.0], old: None, wave: 1e3, s: Springs::default(), pose: Pose::Idle, pose_for: 0.0, act_for: 0.0, joints: [0.0; 12], cape_angle: 9.0, fresh: true,
+            biome: biome.into(), biome_style: biome.into(), slim: false, hold: false, preview_pose: PreviewPose::Idle, preview_paused: false, preview_clock: 0.4, island_edit: false, orbit_yaw: -35.0, orbit_pitch: 28.0, orbit_dist: 48.0, orbit_target: [0.5, 0.5, 0.0], spawn: [0.5, 0.0, 0.5], old: None, wave: 1e3, s: Springs::default(), pose: Pose::Idle, pose_for: 0.0, act_for: 0.0, joints: [0.0; 12], cape_angle: 9.0, fresh: true,
             now_ring: [0.0, -10.0], old_ring: [0.0, 1e3], eye: [0.0; 3], eye_turn: [0.0; 2], limbs: [i; 6], cape: i, tool: None, player_visible: true, built: 0.0, lit: 0.0, glow: 0.0, fill: 0.0, painted: 0.0,
         }
     }
@@ -172,6 +173,13 @@ impl Scene {
     pub fn spin(&mut self) {
         self.turn = (self.turn / 360.0).round() * 360.0 + 360.0;
     }
+    pub fn set_spawn(&mut self, block: Option<[i32; 3]>) {
+        self.spawn = block.map_or([0.5, 0.0, 0.5], |[x, y, z]| [x as f32 + 0.5, (y + 1) as f32, z as f32 + 0.5]);
+        if self.act == Act::Idle {
+            self.s.px.to = self.spawn[0];
+            self.s.pz.to = self.spawn[2];
+        }
+    }
     pub fn set_biome(&mut self, biome: &str) {
         if biome == self.biome {
             return;
@@ -205,7 +213,7 @@ impl Scene {
             // Home again: out of the portal, which then falls apart behind the player.
             Act::Idle => {
                 (s.lit.to, s.glow.to, s.fill.to) = (0.0, 0.0, 0.0);
-                (s.px.to, s.pz.to) = (0.5, 0.5);
+                (s.px.to, s.pz.to) = (self.spawn[0], self.spawn[2]);
             }
         }
         let was = std::mem::replace(&mut self.act, act);
@@ -227,16 +235,17 @@ impl Scene {
 
     fn aim(&mut self) {
         let narrow = self.size[0] < 1150.0;
+        let (sx, sy, sz) = (self.spawn[0] - 0.5, self.spawn[1], self.spawn[2] - 0.5);
         // dist, yaw, pitch, target x y z, shift right, shift up, reach
         let c = match (self.act, self.page) {
             (Act::Build | Act::Light, _) => [19.0, -30.0, 11.0, 1.0, 2.1, -1.6, 0.14, 0.0, FAR],
             (Act::Enter | Act::Inside, _) => [1.4, 0.0, 1.0, 1.0, 1.55, -3.2, 0.0, 0.0, FAR],
             (_, _) if self.island_edit => [self.orbit_dist, self.orbit_yaw, self.orbit_pitch, self.orbit_target[0], self.orbit_target[1], self.orbit_target[2], -0.15, 0.0, FAR],
-            (_, Page::Home) => [if narrow { 66.0 } else { 60.0 }, -24.0, 13.0, 0.5, 0.2, 0.0, 0.19, -0.045, FAR],
-            (_, Page::Instances) => [76.0, -52.0, 34.0, 0.5, -1.0, 0.0, 0.2, -0.08, FAR],
+            (_, Page::Home) => [if narrow { 66.0 } else { 60.0 }, -24.0, 13.0, 0.5 + sx, 0.2 + sy, sz, 0.19, -0.045, FAR],
+            (_, Page::Instances) => [76.0, -52.0, 34.0, 0.5 + sx, -1.0 + sy, sz, 0.2, -0.08, FAR],
             // Close on the player from behind the shelf of things to add, the land running off to the right.
-            (_, Page::Browse) => [if narrow { 60.0 } else { 34.0 }, 28.0, 20.0, 0.5, 0.4, 0.5, 0.34, -0.03, FAR],
-            (_, Page::Skins) => [9.4, 0.0, 7.0, 0.5, 0.86, 0.5, -0.19, 0.0, -1.0],
+            (_, Page::Browse) => [if narrow { 60.0 } else { 34.0 }, 28.0, 20.0, 0.5 + sx, 0.4 + sy, 0.5 + sz, 0.34, -0.03, FAR],
+            (_, Page::Skins) => [9.4, 0.0, 7.0, 0.5 + sx, 0.86 + sy, 0.5 + sz, -0.19, 0.0, -1.0],
         };
         let s = &mut self.s;
         for (q, v) in [&mut s.dist, &mut s.yaw, &mut s.pitch, &mut s.tx, &mut s.ty, &mut s.tz, &mut s.sx, &mut s.sy, &mut s.reach].into_iter().zip(c) {
@@ -374,7 +383,8 @@ impl Scene {
         let at = |x: f32, y: f32| shift([x * PX, y * PX, 0.0]);
         let px = scale(PX, PX, PX);
         let face = if self.act == Act::Idle && moving && self.page == Page::Home { dx.atan2(dz).to_degrees() } else { s.face.x };
-        let root = turn(0.0, face, 0.0) * shift([s.px.x, s.hop.x.max(0.0) + j[11], s.pz.x]);
+        let base_y = if self.act == Act::Idle { self.spawn[1] } else { 0.0 };
+        let root = turn(0.0, face, 0.0) * shift([s.px.x, base_y + s.hop.x.max(0.0) + j[11], s.pz.x]);
         let torso = turn(j[10], j[9], 0.0) * at(0.0, 12.0) * root;
         let arm = if self.slim { 5.5 } else { 6.0 };
         let arm_r = turn(-j[3], 0.0, -j[4]) * at(-arm, 10.0) * torso;

@@ -558,6 +558,10 @@ fn import_mrpack(store: &mut Store, zip: &mut Zip, progress: Progress) -> Result
         let rest = |text: &str, at: f32| progress(text, 0.9 + 0.1 * at);
         unpack(zip, "overrides/", &game, &[], &rest)?;
         unpack(zip, "client-overrides/", &game, &[], &rest)?;
+        let bundled_island = game.join("overgrove-island.json");
+        if bundled_island.is_file() {
+            let _ = fs::rename(&bundled_island, dir.join("island.json"));
+        }
         let content: Vec<Value> = files.iter().filter_map(|(f, path, url)| content_entry(f, path, url)).collect();
         fs::write(dir.join("content.json"), json!(content).to_string()).map_err(|e| format!("Couldn't save the list of mods: {e}"))
     })
@@ -567,10 +571,14 @@ fn import_overgrove(store: &mut Store, zip: &mut Zip, progress: Progress) -> Res
     let saved: Value = serde_json::from_str(&entry_text(zip, "overgrove.json")?).map_err(|_| "That Overgrove export is damaged.")?;
     let old: Instance = serde_json::from_value(saved["instance"].clone()).map_err(|_| "That Overgrove export is damaged.")?;
     let content = entry_names(zip).iter().any(|n| n == "content.json").then(|| entry_text(zip, "content.json")).transpose()?;
+    let island = entry_names(zip).iter().any(|n| n == "island.json").then(|| entry_text(zip, "island.json")).transpose()?;
     build(store, &old.name, &old.version, old.loader, |i, dir| {
         // Java's options can run programs, and this file may come from a stranger.
         *i = Instance { id: i.id.clone(), java: None, jvm_args: String::new(), ..old.clone() };
         unpack(zip, "minecraft/", &dir.join("minecraft"), &[], progress)?;
+        if let Some(island) = &island {
+            fs::write(dir.join("island.json"), island).map_err(|e| format!("Couldn't save the custom island: {e}"))?;
+        }
         content.map_or(Ok(()), |c| fs::write(dir.join("content.json"), c).map_err(|e| format!("Couldn't save the list of mods: {e}")))
     })
 }
@@ -657,6 +665,9 @@ pub fn export(store: &Store, id: &str, to: &Path, what: Export, progress: Progre
             if let Ok(content) = fs::read_to_string(dir.join("content.json")) {
                 texts.push(("content.json", content));
             }
+            if let Ok(island) = fs::read_to_string(dir.join("island.json")) {
+                texts.push(("island.json", island));
+            }
             "minecraft/"
         }
         Export::Modrinth => {
@@ -685,6 +696,9 @@ pub fn export(store: &Store, id: &str, to: &Path, what: Export, progress: Progre
             }
             let index = Index { format: 1, game: "minecraft".into(), version_id: "1.0.0".into(), name: instance.name.clone(), files: downloads, dependencies };
             texts.push(("modrinth.index.json", serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?));
+            if let Ok(island) = fs::read_to_string(dir.join("island.json")) {
+                texts.push(("overrides/overgrove-island.json", island));
+            }
             "overrides/"
         }
     };

@@ -22,13 +22,31 @@ pub struct Backup {
     made: SystemTime,
     size: u64,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum GalleryView {
+    #[default]
+    Screenshots,
+    ResourcePacks,
+}
+#[derive(Clone)]
+pub struct PackEntry {
+    pub file: PathBuf,
+    pub name: String,
+    pub description: String,
+    pub icon: Option<crate::tex::Image>,
+    pub enabled: bool,
+}
 #[derive(Default)]
 pub struct Manage {
     pub tab: Option<Tab>,
     of: String,
     worlds: Option<(Vec<World>, Vec<Backup>)>,
     shots: Option<Vec<PathBuf>>,
+    packs: Option<Vec<PackEntry>>,
+    gallery: GalleryView,
     log: Option<Vec<String>>,
+    crashes: Option<Vec<(PathBuf, SystemTime)>>,
+    javas: Option<Vec<JavaRuntime>>,
     checking: bool,
     checked: Option<String>,
     name: Field,
@@ -47,6 +65,54 @@ pub fn when(t: SystemTime) -> String {
 }
 pub fn megabytes(n: u64) -> String {
     if n >= 1 << 30 { format!("{:.1} GB", n as f64 / (1u64 << 30) as f64) } else { if n < 1 << 20 { "under 1 MB".into() } else { format!("{} MB", n.div_ceil(1 << 20)) } }
+}
+pub fn format_playtime(secs: u64) -> String {
+    let mins = secs / 60;
+    if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") }
+}
+fn strip_mc_codes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+fn read_pack_meta(path: &Path) -> (String, Option<crate::tex::Image>) {
+    let mut desc = String::new();
+    let mut icon = None;
+    if path.is_dir() {
+        if let Ok(text) = fs::read_to_string(path.join("pack.mcmeta")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                desc = v["pack"]["description"].as_str().unwrap_or("").to_string();
+            }
+        }
+        if let Ok(bytes) = fs::read(path.join("pack.png")) {
+            icon = crate::net::picture(&bytes, 128);
+        }
+    } else if let Ok(file) = fs::File::open(path) {
+        if let Ok(mut z) = zip::ZipArchive::new(io::BufReader::new(file)) {
+            if let Ok(mut entry) = z.by_name("pack.mcmeta") {
+                let mut text = String::new();
+                if io::Read::read_to_string(&mut entry, &mut text).is_ok() {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                        desc = v["pack"]["description"].as_str().unwrap_or("").to_string();
+                    }
+                }
+            }
+            if let Ok(mut entry) = z.by_name("pack.png") {
+                let mut bytes = Vec::new();
+                if io::Read::read_to_end(&mut entry, &mut bytes).is_ok() {
+                    icon = crate::net::picture(&bytes, 128);
+                }
+            }
+        }
+    }
+    (strip_mc_codes(&desc).replace('\n', " "), icon)
 }
 fn folder_size(p: &Path) -> u64 {
     fs::read_dir(p).into_iter().flatten().flatten().map(|e| match e.file_type() {
@@ -160,16 +226,40 @@ impl App {
         match t {
             Tab::Content => {}
             Tab::Worlds => self.read_worlds(),
-            Tab::Pictures => self.later(
-                move || {
-                    let mut s: Vec<(SystemTime, PathBuf)> = fs::read_dir(game.join("screenshots")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).collect();
-                    s.sort_by(|a, b| b.cmp(a));
-                    s.into_iter().map(|s| s.1).collect()
-                },
-                |a, s| a.manage.shots = Some(s),
-            ),
+            Tab::Pictures => {
+                let game_shots = game.clone();
+                self.later(
+                    move || {
+                        let mut s: Vec<(SystemTime, PathBuf)> = fs::read_dir(game_shots.join("screenshots")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).collect();
+                        s.sort_by(|a, b| b.cmp(a));
+                        s.into_iter().map(|s| s.1).collect()
+                    },
+                    |a, s| a.manage.shots = Some(s),
+                );
+                let rp_dir = game.join("resourcepacks");
+                self.later(
+                    move || {
+                        let mut list = Vec::new();
+                        for e in fs::read_dir(rp_dir).into_iter().flatten().flatten() {
+                            let p = e.path();
+                            let raw_name = e.file_name().to_string_lossy().into_owned();
+                            let (plain, enabled) = raw_name.strip_suffix(".disabled").map_or((raw_name.as_str(), true), |n| (n, false));
+                            if !p.is_dir() && !plain.ends_with(".zip") {
+                                continue;
+                            }
+                            let (description, icon) = read_pack_meta(&p);
+                            let name = plain.strip_suffix(".zip").unwrap_or(plain).to_string();
+                            list.push(PackEntry { file: p, name, description, icon, enabled });
+                        }
+                        list.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+                        list
+                    },
+                    |a, p| a.manage.packs = Some(p),
+                );
+            }
             Tab::Log => {
                 let ours = self.store.log_path(&i.id);
+                let game_crashes = game.clone();
                 self.later(
                     move || {
                         use io::{Read, Seek};
@@ -187,6 +277,21 @@ impl App {
                     },
                     |a, l| a.manage.log = Some(l),
                 );
+                self.later(
+                    move || {
+                        let mut c: Vec<(SystemTime, PathBuf)> = fs::read_dir(game_crashes.join("crash-reports"))
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")))
+                            .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+                            .collect();
+                        c.sort_by(|a, b| b.cmp(a));
+                        c.into_iter().map(|(t, p)| (p, t)).collect()
+                    },
+                    |a, c| a.manage.crashes = Some(c),
+                );
             }
             Tab::Options => {
                 let m = &mut self.manage;
@@ -196,6 +301,8 @@ impl App {
                 m.args.set(&i.jvm_args);
                 m.width.set(&i.window.map_or(String::new(), |w| w[0].to_string()));
                 m.height.set(&i.window.map_or(String::new(), |w| w[1].to_string()));
+                let root = self.store.root.clone();
+                self.later(move || detect_javas(&root), |a, j| a.manage.javas = Some(j));
             }
         }
     }
@@ -224,8 +331,9 @@ impl App {
         }
         self.manage.checking = true;
         let place = self.place(&i);
+        let is_horizon = i.loader == Loader::Horizon;
         self.later(
-            move || (i.id, place.check()),
+            move || (i.id, if is_horizon { crate::horizon_mods::check_updates(&place) } else { place.check() }),
             |a, (of, r)| {
                 a.manage.checking = false;
                 match r {
@@ -242,12 +350,28 @@ impl App {
     }
     fn update(&mut self, which: Vec<Item>) {
         let Some(i) = self.current().cloned() else { return };
+        let is_horizon = i.loader == Loader::Horizon;
         for n in which {
-            let Some(v) = n.newer else { continue };
+            let Some(v) = n.newer.clone() else { continue };
             let place = self.place(&i);
             let world = n.file.strip_prefix("saves/").and_then(|f| f.split_once('/')).map(|f| f.0.to_string());
             let (kind, project) = (n.kind, n.project.clone());
-            self.job(&project.clone(), &format!("Updating {}", n.title), move |tick| place.install(kind, &project, Some(*v), world.as_deref(), tick), |a, _| a.manage.checked = None);
+            let item = n.clone();
+            self.job(
+                &project.clone(),
+                &format!("Updating {}", n.title),
+                move |tick| {
+                    if is_horizon {
+                        crate::horizon_mods::update_item(&place, &item, &v, tick).map(|()| vec![item.title.clone()])
+                    } else {
+                        place.install(kind, &project, Some(*v), world.as_deref(), tick)
+                    }
+                },
+                |a, _| {
+                    a.manage.checked = None;
+                    a.reload_items();
+                },
+            );
         }
     }
 
@@ -256,7 +380,7 @@ impl App {
         let t = u.theme;
         let Some(tab) = self.manage.tab else { return };
         if self.manage.of != i.id {
-            (self.manage.worlds, self.manage.shots, self.manage.log, self.manage.checked) = (None, None, None, None);
+            (self.manage.worlds, self.manage.shots, self.manage.packs, self.manage.log, self.manage.crashes, self.manage.javas, self.manage.checked) = (None, None, None, None, None, None, None);
             self.tab(tab);
         }
         u.panel(c, 28.0);
@@ -304,7 +428,7 @@ impl App {
             self.open(Sheet::Optimize);
         }
         let new: Vec<Item> = self.items.iter().filter(|i| i.newer.is_some()).cloned().collect();
-        let (label, on) = if self.manage.checking { ("Checking".to_string(), false) } else if new.is_empty() { ("Updates".into(), !self.items.is_empty()) } else { (format!("Update {}", new.len()), true) };
+        let (label, on) = if self.manage.checking { ("Checking".to_string(), false) } else if new.is_empty() { ("Check updates".into(), !self.items.is_empty()) } else { (format!("Update all ({})", new.len()), true) };
         let cw = u.button_width(&label, true, false);
         x -= cw + 6.0;
         if u.button("updates", r(x, v.y, cw, 42.0), if new.is_empty() { Kind::Quiet } else { Kind::Primary }, Some("sync"), &label, "", on) {
@@ -442,40 +566,125 @@ impl App {
 
     fn pictures(&mut self, u: &mut Ui, v: Rect, i: &Instance) {
         let t = u.theme;
-        let Some(shots) = self.manage.shots.clone() else {
-            u.text("Looking for screenshots", v.x + 12.0, v.y + 12.0, v.w, 15.0, false, t.soft);
-            return;
-        };
-        if shots.is_empty() {
-            u.block("No screenshots yet. Press F2 while you play and they appear here.", v.x + 12.0, v.y + 12.0, v.w - 24.0, 15.0, false, t.soft);
-            return;
+        let game = self.store.game_dir(&i.id);
+        let mut bx = v.x + 6.0;
+        for (gv, label) in [(GalleryView::Screenshots, "Screenshots"), (GalleryView::ResourcePacks, "Resource Packs")] {
+            let cw = u.measure(label, 14.0, true) + 22.0;
+            if self.choice(u, label, r(bx, v.y, cw, 36.0), self.manage.gallery == gv) {
+                self.manage.gallery = gv;
+                u.scroll_to("managed", 0.0);
+            }
+            bx += cw + 6.0;
         }
-        let _ = i;
-        let cols = (v.w / 230.0).floor().max(2.0);
-        let gw = (v.w - 22.0 - (cols - 1.0) * 10.0) / cols;
-        let gh = gw * 9.0 / 16.0;
-        let off = u.scroll("managed", v, (shots.len() as f32 / cols).ceil() * (gh + 10.0));
-        u.clip_to(Some(v));
-        for (n, s) in shots.iter().enumerate() {
-            let b = r(v.x + 6.0 + (n as f32 % cols) * (gw + 10.0), v.y + (n as f32 / cols).floor() * (gh + 10.0) - off, gw, gh);
-            if b.y + gh < v.y || b.y > v.y + v.h {
-                continue;
+        let ow = u.button_width("Open folder", true, false);
+        if u.button("open gallery dir", r(v.x + v.w - 8.0 - ow, v.y, ow, 36.0), Kind::Quiet, Some("folder"), "Open folder", "", true) {
+            let sub = if self.manage.gallery == GalleryView::Screenshots { "screenshots" } else { "resourcepacks" };
+            let dir = game.join(sub);
+            let _ = fs::create_dir_all(&dir);
+            win::open(&dir);
+        }
+        let view = r(v.x, v.y + 46.0, v.w, (v.h - 46.0).max(60.0));
+        match self.manage.gallery {
+            GalleryView::Screenshots => {
+                let Some(shots) = self.manage.shots.clone() else {
+                    u.text("Looking for screenshots", view.x + 12.0, view.y + 12.0, view.w, 15.0, false, t.soft);
+                    return;
+                };
+                if shots.is_empty() {
+                    u.block("No screenshots yet. Press F2 while you play and they appear here.", view.x + 12.0, view.y + 12.0, view.w - 24.0, 15.0, false, t.soft);
+                    return;
+                }
+                let cols = (view.w / 230.0).floor().max(2.0);
+                let gw = (view.w - 22.0 - (cols - 1.0) * 10.0) / cols;
+                let gh = gw * 9.0 / 16.0;
+                let off = u.scroll("managed", view, (shots.len() as f32 / cols).ceil() * (gh + 10.0));
+                u.clip_to(Some(view));
+                for (n, s) in shots.iter().enumerate() {
+                    let b = r(view.x + 6.0 + (n as f32 % cols) * (gw + 10.0), view.y + (n as f32 / cols).floor() * (gh + 10.0) - off, gw, gh);
+                    if b.y + gh < view.y || b.y > view.y + view.h {
+                        continue;
+                    }
+                    let key = s.to_string_lossy();
+                    self.picture(u, &key, 420, b, 13.0);
+                    let k = id(&key);
+                    let (hover, _, chosen) = u.hit(k, b);
+                    let name = s.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    u.named(k, &format!("Screenshot {name}"));
+                    u.focus_ring(k, b, 13.0);
+                    let copy_r = r(b.x + b.w - 40.0, b.y + 8.0, 32.0, 32.0);
+                    let open_r = r(b.x + b.w - 76.0, b.y + 8.0, 32.0, 32.0);
+                    if hover || copy_r.has(u.mouse) || open_r.has(u.mouse) {
+                        u.fill(r(b.x, b.y + b.h - 28.0, b.w, 28.0), 10.0, [t.panel[0], t.panel[1], t.panel[2], 0.85]);
+                        u.text(&name, b.x + 10.0, b.y + b.h - 22.0, b.w - 20.0, 12.0, true, t.ink);
+                        if u.button(&format!("copy shot {n}"), copy_r, Kind::Quiet, Some("copy"), "", "Copy image to clipboard", true) {
+                            let ok = win::copy_image(s);
+                            self.say(if ok { format!("Copied {name} to clipboard.") } else { "Could not copy image to clipboard.".into() });
+                        } else if u.button(&format!("open shot {n}"), open_r, Kind::Quiet, Some("folder"), "", "Open file", true) {
+                            win::open(s);
+                        }
+                    } else if chosen {
+                        win::open(s);
+                    }
+                }
+                u.clip_to(None);
             }
-            let key = s.to_string_lossy();
-            self.picture(u, &key, 420, b, 13.0);
-            let k = id(&key);
-            let (hover, _, chosen) = u.hit(k, b);
-            let name = s.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            u.named(k, &format!("Screenshot {name}"));
-            u.focus_ring(k, b, 13.0);
-            if hover {
-                u.tip(b, &name);
-            }
-            if chosen {
-                win::open(s);
+            GalleryView::ResourcePacks => {
+                let Some(packs) = self.manage.packs.clone() else {
+                    u.text("Scanning resource packs", view.x + 12.0, view.y + 12.0, view.w, 15.0, false, t.soft);
+                    return;
+                };
+                if packs.is_empty() {
+                    u.block("No resource packs yet. Add one from Browse or drop a .zip into resourcepacks.", view.x + 12.0, view.y + 12.0, view.w - 24.0, 15.0, false, t.soft);
+                    return;
+                }
+                const ROW: f32 = 66.0;
+                let off = u.scroll("managed", view, packs.len() as f32 * ROW);
+                u.clip_to(Some(view));
+                let mut reload_packs = false;
+                for (n, pk) in packs.iter().enumerate() {
+                    let b = r(view.x, view.y + n as f32 * ROW - off, view.w - 10.0, ROW);
+                    if b.y + ROW < view.y || b.y > view.y + view.h {
+                        continue;
+                    }
+                    let outer = u.alpha;
+                    if !pk.enabled {
+                        u.alpha *= 0.55;
+                    }
+                    let icon_r = r(b.x + 12.0, b.y + 9.0, 48.0, 48.0);
+                    if let Some(img) = &pk.icon {
+                        let key = format!("rp icon {}", pk.file.display());
+                        let img = img.clone();
+                        u.picture(&key, || Some(img), r(0.0, 0.0, 128.0, 128.0), [icon_r.x, icon_r.y], [icon_r.w, 0.0], [0.0, icon_r.h], 10.0);
+                    } else {
+                        u.fill(icon_r, 10.0, t.sunk);
+                    }
+                    u.text(&pk.name, b.x + 72.0, b.y + 12.0, b.w - 170.0, 15.0, true, t.ink);
+                    let desc = if pk.description.is_empty() { if pk.enabled { "Enabled" } else { "Disabled" } } else { &pk.description };
+                    u.text(desc, b.x + 72.0, b.y + 34.0, b.w - 170.0, 13.0, false, t.soft);
+                    u.alpha = outer;
+                    if u.switch(&format!("rp on {n}"), r(b.x + b.w - 82.0, b.y + 11.0, 70.0, 44.0), "", "", pk.enabled) {
+                        let from = &pk.file;
+                        let to = if pk.enabled {
+                            let mut os = from.as_os_str().to_owned();
+                            os.push(".disabled");
+                            PathBuf::from(os)
+                        } else {
+                            let s = from.to_string_lossy();
+                            PathBuf::from(s.strip_suffix(".disabled").unwrap_or(&s))
+                        };
+                        if let Err(e) = fs::rename(from, to) {
+                            self.say(format!("Couldn't toggle {}: {e}. Close the game first.", pk.name));
+                        } else {
+                            reload_packs = true;
+                        }
+                    }
+                }
+                u.clip_to(None);
+                if reload_packs {
+                    self.tab(Tab::Pictures);
+                }
             }
         }
-        u.clip_to(None);
     }
 
     fn log(&mut self, u: &mut Ui, v: Rect, i: &Instance) {
@@ -524,6 +733,53 @@ impl App {
             x -= 6.0;
         }
         let mut top = v.y + 54.0;
+        let crashes = self.manage.crashes.clone().unwrap_or_default();
+        let crash_sessions = i.sessions.iter().filter(|s| s.crashed).count();
+        let total_crashes = crashes.len().max(crash_sessions);
+        let stats_h = 54.0 + (crashes.len().min(3) as f32) * 36.0;
+        u.fill(r(v.x + 4.0, top, v.w - 12.0, stats_h), 15.0, t.sunk);
+        u.text(
+            &format!("Playtime: {}  ·  {}  ·  {} sessions  ·  {} crashes", format_playtime(i.total_seconds), ago(i.last_played), i.sessions.len(), total_crashes),
+            v.x + 18.0,
+            top + 16.0,
+            v.w - 40.0,
+            13.5,
+            true,
+            if total_crashes > 0 { t.ink } else { t.soft },
+        );
+        for (idx, (path, time)) in crashes.iter().take(3).enumerate() {
+            let cy = top + 46.0 + idx as f32 * 36.0;
+            let cname = path.file_name().unwrap_or_default().to_string_lossy();
+            let sw = u.button_width("Share", false, false);
+            let ow = u.button_width("Open", false, false);
+            u.text(&format!("{cname} · {}", when(*time)), v.x + 18.0, cy + 7.0, v.w - sw - ow - 60.0, 12.5, false, t.bad);
+            if u.button(&format!("open crash {idx}"), r(v.x + v.w - 20.0 - ow, cy, ow, 28.0), Kind::Quiet, None, "Open", "", true) {
+                win::open(path);
+            }
+            if u.button(&format!("share crash {idx}"), r(v.x + v.w - 26.0 - ow - sw, cy, sw, 28.0), Kind::Quiet, None, "Share", "", true) {
+                let p = path.clone();
+                self.later(
+                    move || -> Result<String, String> {
+                        let raw = fs::read_to_string(&p).map_err(|e| format!("Couldn't read crash report: {e}"))?;
+                        let cleaned = crate::report::clean(&raw);
+                        let v: serde_json::Value = crate::net::post_form("https://api.mclo.gs/1/log", &[("content", &cleaned)])?;
+                        if v["success"].as_bool() == Some(true) {
+                            v["url"].as_str().map(String::from).ok_or_else(|| "No URL returned from mclo.gs.".into())
+                        } else {
+                            Err(v["error"].as_str().unwrap_or("mclo.gs rejected the crash report.").into())
+                        }
+                    },
+                    |a, r| match r {
+                        Ok(url) => {
+                            let _ = win::copy(&url);
+                            a.say(format!("Crash link copied: {url}"));
+                        }
+                        Err(e) => a.say(e),
+                    },
+                );
+            }
+        }
+        top += stats_h + 10.0;
         let all = lines.join("\n");
         if let Some(d) = diagnose(&all) {
             let bh = u.block_height(d, v.w - 60.0, 15.0, true) + 28.0;
@@ -659,23 +915,81 @@ impl App {
         u.field("option height", r(x + half + 10.0, y + 22.0, half, 44.0), &mut m.height, "Height", None);
         new.window = match (m.width.text.trim().parse::<u32>(), m.height.text.trim().parse::<u32>()) { (Ok(w), Ok(h)) if (320..=16000).contains(&w) && (240..=16000).contains(&h) => Some([w, h]), _ => None };
         y += 82.0;
-        u.text("Java. Leave empty and Overgrove picks the right one", x, y, iw, 13.0, false, t.soft);
+        u.text("Java runtime. Leave Auto and Overgrove picks the right one", x, y, iw, 13.0, false, t.soft);
+        let javas = m.javas.clone().unwrap_or_default();
+        let mut java_opts = vec!["Auto (Mojang recommended)".to_string()];
+        for j in &javas {
+            java_opts.push(j.label.clone());
+        }
+        java_opts.push("Custom path".to_string());
+        let current_java = m.java.text.trim().to_string();
+        let java_at = if current_java.is_empty() {
+            0
+        } else if let Some(pos) = javas.iter().position(|j| j.path.to_string_lossy().eq_ignore_ascii_case(&current_java)) {
+            pos + 1
+        } else {
+            java_opts.len() - 1
+        };
+        if let Some(n) = self.dropdown(u, "option java pick", r(x, y + 22.0, iw, 44.0), "Java runtime", &java_opts, java_at) {
+            if n == 0 {
+                m.java.set("");
+            } else if n <= javas.len() {
+                m.java.set(&javas[n - 1].path.to_string_lossy());
+            }
+        }
+        y += 76.0;
         let cw = u.button_width("Choose", false, false);
-        u.field("option java", r(x, y + 22.0, iw - cw - 8.0, 44.0), &mut m.java, "Path to javaw.exe", None);
-        if u.button("choose java", r(x + iw - cw, y + 22.0, cw, 44.0), Kind::Quiet, None, "Choose", "", true) {
+        let rw = u.button_width("Rescan", false, false);
+        u.field("option java", r(x, y, iw - cw - rw - 16.0, 44.0), &mut m.java, "Path to javaw.exe", None);
+        if u.button("choose java", r(x + iw - cw - rw - 8.0, y, cw, 44.0), Kind::Quiet, None, "Choose", "", true) {
             if let Some(p) = win::pick(self.hwnd, "Choose Java", "Java (javaw.exe)|javaw.exe|Programs (*.exe)|*.exe") {
                 m.java.set(&p.to_string_lossy());
             }
         }
+        if u.button("rescan java", r(x + iw - rw, y, rw, 44.0), Kind::Quiet, None, "Rescan", "", true) {
+            let root = self.store.root.clone();
+            self.later(move || detect_javas(&root), |a, j| {
+                let count = j.len();
+                a.manage.javas = Some(j);
+                a.say(format!("Found {count} Java runtime(s)."));
+            });
+        }
+        y += 52.0;
+        let mut jx = x;
+        for major in [21u32, 17, 8] {
+            let label = format!("Install JDK {major}");
+            let bw = u.button_width(&label, false, false);
+            let key = format!("install jdk {major}");
+            if u.button(&key, r(jx, y, bw, 36.0), Kind::Quiet, None, &label, "", !self.busy(&key)) {
+                let root = self.store.root.clone();
+                let inst_id = i.id.clone();
+                self.job(
+                    &key,
+                    &format!("Installing Java {major}"),
+                    move |tick| install_adoptium(&root, major, tick),
+                    move |a, p| {
+                        let p_str = p.to_string_lossy().into_owned();
+                        if a.current().is_some_and(|c| c.id == inst_id) {
+                            a.manage.java.set(&p_str);
+                            a.record(|inst| inst.java = Some(p_str.clone()));
+                        }
+                        let root = a.store.root.clone();
+                        a.later(move || detect_javas(&root), |a, j| a.manage.javas = Some(j));
+                        a.say(format!("Java {major} installed and selected."));
+                    },
+                );
+            }
+            jx += bw + 8.0;
+        }
         new.java = Some(m.java.text.trim().to_string()).filter(|j| !j.is_empty());
-        y += 82.0;
+        y += 52.0;
         u.text("Extra Java arguments, for people who know what they need", x, y, iw, 13.0, false, t.soft);
         u.field("option args", r(x, y + 22.0, iw, 44.0), &mut m.args, "None", None);
         new.jvm_args = m.args.text.trim().into();
         y += 90.0;
 
         let mut bx = x;
-        for (key, label, icon) in [("option copy", "Duplicate", "copy"), ("option share", "Share as modpack", "import"), ("option move", "Move to another PC", "folder"), ("option repair", "Repair", "sync"), ("option delete", "Delete", "trash")] {
+        for (key, label, icon) in [("option copy", "Duplicate", "copy"), ("option share", "Export .mrpack", "import"), ("option move", "Export .zip bundle", "folder"), ("option repair", "Repair", "sync"), ("option delete", "Delete", "trash")] {
             let bw = u.button_width(label, true, false);
             if bx + bw > x + iw {
                 bx = x;
