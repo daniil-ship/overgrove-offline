@@ -1,8 +1,8 @@
 <img src="docs/overgrove.png" width="96" alt="">
 
-# Overgrove
+# Overgrove-offline
 
-Overgrove is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and uses around 100 MB of memory. Offline support
+Overgrove-offline is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and uses around 100 MB of memory. Offline support
 
 The islands have animals and weather, and you can rebuild them block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
