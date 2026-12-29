@@ -310,16 +310,24 @@ impl Place {
     pub fn items(&self) -> Vec<Item> {
         let known = self.read();
         let mut out: Vec<Item> = vec![];
-        let mut folders: Vec<(Kind, String)> = [Kind::Mod, Kind::ResourcePack, Kind::Shader].map(|k| (k, k.folder().to_string())).into();
+        let horizon = self.lock.loader == Loader::Horizon;
+        let mut folders: Vec<(Kind, String)> = [Kind::Mod, Kind::ResourcePack, Kind::Shader].map(|k| (k, if horizon && k == Kind::Mod { "horizon-mods" } else { k.folder() }.to_string())).into();
         folders.extend(self.worlds().into_iter().map(|w| (Kind::DataPack, format!("saves/{w}/datapacks"))));
         for (kind, folder) in folders {
             for f in fs::read_dir(self.game.join(&folder)).into_iter().flatten().flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();
                 let (plain, off) = name.strip_suffix(OFF).map_or((name.as_str(), false), |n| (n, true));
-                if !(plain.ends_with(".jar") && kind == Kind::Mod || plain.ends_with(".zip") && kind != Kind::Mod) {
+                let ours = match kind {
+                    Kind::Mod => plain.ends_with(if horizon { ".hmod" } else { ".jar" }),
+                    Kind::Shader if horizon && plain.ends_with(".hshader") => true,
+                    _ => plain.ends_with(".zip"),
+                };
+                if !ours {
                     continue;
                 }
                 let file = format!("{folder}/{plain}");
+                // Horizon keeps its own list of what is on.
+                let off = if horizon && kind == Kind::Mod { !crate::horizon_mods::is_on(self, plain.trim_end_matches(".hmod")) } else { off };
                 let mut i = known.iter().find(|i| i.file == file).cloned().unwrap_or(Item { kind, project: String::new(), version: String::new(), title: plain.rsplit_once('.').map_or(plain, |n| n.0).into(), file, url: String::new(), sha1: String::new(), sha512: String::new(), size: 0, number: String::new(), icon: None, off, newer: None });
                 i.off = off;
                 out.push(i);
@@ -334,6 +342,9 @@ impl Place {
         w.into_iter().map(|w| w.1).collect()
     }
     pub fn toggle(&self, i: &Item) -> Result<(), String> {
+        if let (Loader::Horizon, Some(id)) = (self.lock.loader, i.file.strip_prefix("horizon-mods/").and_then(|f| f.strip_suffix(".hmod"))) {
+            return crate::horizon_mods::switch(self, id, i.off);
+        }
         let (on, mut off) = (self.game.join(&i.file), self.game.join(&i.file).into_os_string());
         off.push(OFF);
         let (from, to) = if i.off { (PathBuf::from(off), on) } else { (on, PathBuf::from(off)) };

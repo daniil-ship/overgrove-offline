@@ -300,7 +300,7 @@ impl App {
                 &format!("Updating {}", n.title),
                 move |tick| {
                     if is_horizon {
-                        crate::horizon_mods::update_item(&place, &item, &v, tick).map(|()| vec![item.title.clone()])
+                        crate::horizon_mods::install(&place, &crate::horizon_mods::fetch_index()?, &item.project, tick).map(|()| vec![item.title.clone()])
                     } else {
                         place.install(kind, &project, Some(*v), world.as_deref(), tick)
                     }
@@ -1008,6 +1008,7 @@ impl App {
                             }, |a, to| a.say(format!("Saved to {}.", to.display())));
                         }
                     }
+                    "option repair" | "option delete" if self.in_use(&i.id) => {}
                     "option repair" => {
                         let root = self.store.root.clone();
                         self.job(key, &format!("Repairing {}", i.name), move |tick| repair(&root, &of, tick), |a, r| a.say(if r.fixed == 0 { format!("All {} files are fine.", r.checked) } else { format!("Repaired {} of {} files. Your worlds and mods were not touched.", r.fixed, r.checked) }));

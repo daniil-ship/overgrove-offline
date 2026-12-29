@@ -2,6 +2,24 @@
 use crate::world::{IslandEdit, IslandFile};
 use std::{collections::HashMap, path::Path};
 
+/// Far more than an island holds; past this a file is broken, or made to fill the memory.
+const MOST_BYTES: usize = 128 << 20;
+const MOST_BLOCKS: usize = 4_000_000;
+type Blocks = Vec<(i32, i32, i32, String)>;
+
+/// Width, height and length, or a plain refusal: nothing below may divide by zero or count past the end.
+fn sizes(w: i32, h: i32, l: i32) -> Result<(usize, usize, usize), String> {
+    let ok = |n: i32| (1..=u16::MAX as i32).contains(&n);
+    if ok(w) && ok(h) && ok(l) { Ok((w as usize, h as usize, l as usize)) } else { Err("That schematic is damaged: its size makes no sense.".into()) }
+}
+fn put(out: &mut Blocks, x: i32, y: i32, z: i32, block: &str) -> Result<(), String> {
+    if out.len() >= MOST_BLOCKS {
+        return Err("That schematic is too big for an island.".into());
+    }
+    out.push((x, y, z, block.to_string()));
+    Ok(())
+}
+
 /* ---------- RFC 1951 / 1952 gzip + DEFLATE ---------- */
 
 struct BitReader<'a> {
@@ -177,6 +195,9 @@ fn inflate_raw(data: &[u8]) -> Result<Vec<u8>, String> {
                     (HuffTable::from_lengths(&all_lens[..hlit])?, HuffTable::from_lengths(&all_lens[hlit..hlit + hdist])?)
                 };
                 loop {
+                    if out.len() > MOST_BYTES {
+                        return Err("That schematic is too big for an island.".into());
+                    }
                     let sym = lit_tbl.decode(&mut br)?;
                     if sym < 256 {
                         out.push(sym as u8);
@@ -424,10 +445,11 @@ fn normalize_block(raw: &str) -> Option<String> {
     Some(base.to_string())
 }
 
-fn decode_schem(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, String)>, String> {
+fn decode_schem(root: &HashMap<String, Nbt>) -> Result<Blocks, String> {
     let w = root.get("Width").and_then(Nbt::as_i32).ok_or("Missing Width in .schem.")?;
     let h = root.get("Height").and_then(Nbt::as_i32).ok_or("Missing Height in .schem.")?;
     let l = root.get("Length").and_then(Nbt::as_i32).ok_or("Missing Length in .schem.")?;
+    let (w, h, l) = sizes(w, h, l)?;
     let blocks_sub = root.get("Blocks").and_then(Nbt::as_compound);
     let palette = blocks_sub.and_then(|b| b.get("Palette")).or_else(|| root.get("Palette")).and_then(Nbt::as_compound).ok_or("Missing Palette in .schem.")?;
     let data = match blocks_sub.and_then(|b| b.get("Data")).or_else(|| root.get("BlockData")) {
@@ -444,7 +466,7 @@ fn decode_schem(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, Strin
     }
     let mut out = Vec::new();
     let (mut idx, mut pos) = (0usize, 0usize);
-    let total = (w as usize).saturating_mul(h as usize).saturating_mul(l as usize);
+    let total = w * h * l;
     while idx < data.len() && pos < total {
         let mut val = 0i32;
         let mut shift = 0u32;
@@ -459,19 +481,19 @@ fn decode_schem(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, Strin
                 break;
             }
             shift += 7;
+            if shift > 28 {
+                return Err("That schematic is damaged: a block number is too long.".into());
+            }
         }
         if let Some(block) = rev.get(&val) {
-            let x = (pos % w as usize) as i32;
-            let z = ((pos / w as usize) % l as usize) as i32;
-            let y = (pos / (w as usize * l as usize)) as i32;
-            out.push((x, y, z, block.clone()));
+            put(&mut out, (pos % w) as i32, (pos / (w * l)) as i32, (pos / w % l) as i32, block)?;
         }
         pos += 1;
     }
     Ok(out)
 }
 
-fn decode_litematic(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, String)>, String> {
+fn decode_litematic(root: &HashMap<String, Nbt>) -> Result<Blocks, String> {
     let regions = root.get("Regions").and_then(Nbt::as_compound).ok_or("Missing Regions in .litematic.")?;
     let mut out = Vec::new();
     for region in regions.values() {
@@ -484,7 +506,10 @@ fn decode_litematic(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, S
         let sx = size.get("x").and_then(Nbt::as_i32).unwrap_or(0);
         let sy = size.get("y").and_then(Nbt::as_i32).unwrap_or(0);
         let sz = size.get("z").and_then(Nbt::as_i32).unwrap_or(0);
-        let (ax, ay, az) = (sx.abs(), sy.abs(), sz.abs());
+        let (ax, ay, az) = sizes(sx.saturating_abs(), sy.saturating_abs(), sz.saturating_abs())?;
+        if [px, py, pz].iter().any(|p| p.saturating_abs() > 1 << 25) {
+            return Err("That schematic is damaged: its position makes no sense.".into());
+        }
         let (ox, oy, oz) = (if sx < 0 { px + sx + 1 } else { px }, if sy < 0 { py + sy + 1 } else { py }, if sz < 0 { pz + sz + 1 } else { pz });
         let palette = rmap.get("BlockStatePalette").and_then(Nbt::as_list).ok_or("Missing BlockStatePalette in .litematic.")?;
         let states = match rmap.get("BlockStates") {
@@ -494,7 +519,7 @@ fn decode_litematic(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, S
         let pal_names: Vec<Option<String>> = palette.iter().map(|e| e.as_compound().and_then(|m| m.get("Name")).and_then(Nbt::as_str).and_then(normalize_block)).collect();
         let bits = ((palette.len().saturating_sub(1)).max(1).ilog2() as usize + 1).max(2);
         let mask = (1u64 << bits) - 1;
-        let total = (ax as usize).saturating_mul(ay as usize).saturating_mul(az as usize);
+        let total = ax * ay * az;
         for index in 0..total {
             let bit_pos = index * bits;
             let li = bit_pos / 64;
@@ -508,10 +533,7 @@ fn decode_litematic(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, S
             }
             let pid = (val & mask) as usize;
             if let Some(Some(block)) = pal_names.get(pid) {
-                let x = (index % ax as usize) as i32;
-                let z = ((index / ax as usize) % az as usize) as i32;
-                let y = (index / (ax as usize * az as usize)) as i32;
-                out.push((ox + x, oy + y, oz + z, block.clone()));
+                put(&mut out, ox + (index % ax) as i32, oy + (index / (ax * az)) as i32, oz + (index / ax % az) as i32, block)?;
             }
         }
     }
@@ -564,31 +586,22 @@ fn legacy_block(id: u8) -> Option<&'static str> {
     }
 }
 
-fn decode_legacy(root: &HashMap<String, Nbt>) -> Result<Vec<(i32, i32, i32, String)>, String> {
+fn decode_legacy(root: &HashMap<String, Nbt>) -> Result<Blocks, String> {
     let w = root.get("Width").and_then(Nbt::as_i32).ok_or("Missing Width in .schematic.")?;
     let h = root.get("Height").and_then(Nbt::as_i32).ok_or("Missing Height in .schematic.")?;
     let l = root.get("Length").and_then(Nbt::as_i32).ok_or("Missing Length in .schematic.")?;
+    let (w, h, l) = sizes(w, h, l)?;
     let blocks = match root.get("Blocks") {
         Some(Nbt::ByteArray(b)) => b,
         _ => return Err("Missing Blocks in .schematic.".into()),
     };
     let mut out = Vec::new();
-    for (pos, &b) in blocks.iter().enumerate() {
+    for (pos, &b) in blocks.iter().enumerate().take(w * h * l) {
         if let Some(name) = legacy_block(b) {
-            let x = (pos % w as usize) as i32;
-            let z = ((pos / w as usize) % l as usize) as i32;
-            let y = (pos / (w as usize * l as usize)) as i32;
-            out.push((x, y, z, name.to_string()));
-        }
-        if y_exceeded(pos, w, h, l) {
-            break;
+            put(&mut out, (pos % w) as i32, (pos / (w * l)) as i32, (pos / w % l) as i32, name)?;
         }
     }
     Ok(out)
-}
-
-fn y_exceeded(pos: usize, w: i32, h: i32, l: i32) -> bool {
-    pos + 1 >= (w as usize).saturating_mul(h as usize).saturating_mul(l as usize)
 }
 
 /// Loads a `.schem`, `.litematic`, or `.schematic` file into a custom `IslandFile` (centered & fitted to `[-16..16, -18..16, -16..16]`).
@@ -670,6 +683,23 @@ mod tests {
         let blocks = decode_schem(&parsed).unwrap();
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].3, "stone");
+    }
+
+    #[test]
+    fn damaged_sizes_are_refused() {
+        let file = |w: i32, h: i32, l: i32| HashMap::from([("Width".to_string(), Nbt::Int(w)), ("Height".into(), Nbt::Int(h)), ("Length".into(), Nbt::Int(l)), ("Blocks".into(), Nbt::ByteArray(vec![1, 1, 1, 1]))]);
+        assert_eq!(decode_legacy(&file(2, 1, 2)).unwrap()[3], (1, 0, 1, "stone".into()));
+        assert_eq!(decode_legacy(&file(1, 2, 1)).unwrap().len(), 2);
+        for (w, h, l) in [(0, 1, 1), (1, 0, 1), (1, 1, 0), (-1, 1, 1), (i32::MIN, 1, 1), (i32::MAX, 1, 1)] {
+            assert!(decode_legacy(&file(w, h, l)).is_err());
+            let schem = |mut m: HashMap<String, Nbt>| {
+                m.remove("Blocks");
+                m.insert("Palette".into(), Nbt::Compound(HashMap::from([("minecraft:stone".into(), Nbt::Int(1))])));
+                m.insert("BlockData".into(), Nbt::ByteArray(vec![1]));
+                m
+            };
+            assert!(decode_schem(&schem(file(w, h, l))).is_err());
+        }
     }
 
     #[test]

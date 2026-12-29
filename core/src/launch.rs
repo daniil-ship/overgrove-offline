@@ -327,6 +327,8 @@ struct Ready {
     java: PathBuf,
     args: Vec<String>,
     env: Vec<(String, String)>,
+    /// Handed to the game on its standard input.
+    stdin: Option<String>,
     game_dir: PathBuf,
     log: PathBuf,
 }
@@ -568,15 +570,25 @@ fn latest_cached_horizon(base: &Path) -> Option<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| e.path().is_dir() && e.path().extension().is_none_or(|x| x != "part"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
     dirs.into_iter().find_map(|(_, d)| find_horizon_exe(&d))
 }
 
+/// The sign-in as Horizon reads it from standard input, so the token never touches the disk.
+fn horizon_session(who: &Player) -> Option<String> {
+    let Player::Account { name, uuid, token, .. } = who else { return None };
+    Some(serde_json::json!({"name": name, "uuid": uuid, "access_token": token, "user_type": "msa"}).to_string())
+}
+
 fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, join: Option<&str>) -> Result<Ready, String> {
     check_id(&instance.id)?;
+    // Horizon has no demo: without a session it plays the whole game.
+    if matches!(who, Player::Demo) {
+        return Err("Horizon has no demo mode. Sign in with the Microsoft account that owns Minecraft to play it.".into());
+    }
     s.note("Checking Horizon client")?;
     let horizon_base = root.join("horizon");
     fs::create_dir_all(&horizon_base).map_err(|e| format!("Couldn't create Horizon folder: {e}"))?;
@@ -587,6 +599,8 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         browser_download_url: String,
         #[serde(default)]
         size: u64,
+        /// "sha256:…", which GitHub works out itself.
+        digest: Option<String>,
         #[serde(default)]
         updated_at: String,
     }
@@ -614,7 +628,15 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
             if let Some(found) = find_horizon_exe(&tag_dir) {
                 found
             } else {
-                let zip_path = tag_dir.join("horizon-windows-x64.zip");
+                // Without a checksum, or from anywhere else, it is not run.
+                let sha256 = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).ok_or("GitHub gave no checksum for Horizon, so it wasn't installed. Try again later.")?;
+                if !asset.browser_download_url.starts_with("https://github.com/horizon-rust/horizon/releases/download/") {
+                    return Err("Horizon's download address isn't its own, so it wasn't installed.".into());
+                }
+                // Unpacked beside its place and moved in whole, so an interrupted launch leaves no half game.
+                let part_dir = tag_dir.with_extension("part");
+                let _ = fs::remove_dir_all(&part_dir);
+                let zip_path = part_dir.join("horizon-windows-x64.zip");
                 let job = net::Job { url: asset.browser_download_url, path: zip_path.clone(), sha1: None, size: asset.size };
                 let got = AtomicU64::new(0);
                 net::download_all(&[job], &s.cancel, &|add| {
@@ -623,6 +645,11 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                     let frac = if asset.size > 0 { (cur as f32 / asset.size as f32) * 0.85 } else { 0.4 };
                     s.set(Phase::Preparing, "Downloading Horizon (Rust Minecraft)", frac);
                 })?;
+                s.set(Phase::Preparing, "Checking the Horizon download", 0.86);
+                if !net::sha256_of(&zip_path).is_some_and(|h| h.eq_ignore_ascii_case(sha256)) {
+                    let _ = fs::remove_dir_all(&part_dir);
+                    return Err("Horizon didn't match its checksum, so it was thrown away. Try again later.".into());
+                }
                 s.set(Phase::Preparing, "Extracting Horizon", 0.88);
                 let mut z = zip::ZipArchive::new(fs::File::open(&zip_path).map_err(|e| format!("Couldn't open Horizon zip: {e}"))?)
                     .map_err(|e| format!("Couldn't read Horizon zip: {e}"))?;
@@ -630,7 +657,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                     s.check()?;
                     let mut entry = z.by_index(idx).map_err(|e| format!("Couldn't read Horizon archive: {e}"))?;
                     let Some(rel_path) = entry.enclosed_name() else { continue };
-                    let dest = tag_dir.join(rel_path);
+                    let dest = part_dir.join(rel_path);
                     if entry.is_dir() {
                         fs::create_dir_all(&dest).map_err(|e| format!("Couldn't create folder: {e}"))?;
                     } else {
@@ -641,7 +668,11 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                             .map_err(|e| format!("Couldn't extract Horizon: {e}"))?;
                     }
                 }
+                drop(z);
                 let _ = fs::remove_file(&zip_path);
+                // Whatever is there has no game in it: an unpacking that was cut short.
+                let _ = fs::remove_dir_all(&tag_dir);
+                fs::rename(&part_dir, &tag_dir).map_err(|e| format!("Couldn't put Horizon in place: {e}"))?;
                 find_horizon_exe(&tag_dir).ok_or("Horizon archive did not contain horizon.exe.")?
             }
         }
@@ -787,24 +818,16 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         args.push("--height".into());
         args.push(h.to_string());
     }
-    if let Player::Account { name, uuid, token, .. } = who {
-        let session_path = game_dir.join("overgrove-session.json");
-        let session_json = serde_json::json!({
-            "username": name,
-            "uuid": uuid,
-            "access_token": token,
-        });
-        fs::write(&session_path, serde_json::to_vec(&session_json).unwrap_or_default())
-            .map_err(|e| format!("Couldn't write Horizon session: {e}"))?;
-        args.push("--session-file".into());
-        args.push(session_path.to_string_lossy().into_owned());
+    let session = horizon_session(who);
+    if session.is_some() {
+        args.push("--session-stdin".into());
     }
     if let Some(j) = join.map(str::trim).filter(|j| !j.is_empty()) {
         if let Some(world) = j.strip_prefix("world:").map(str::trim).filter(|w| !w.is_empty()) {
             args.push("--quickPlaySingleplayer".into());
             args.push(world.into());
         } else {
-            args.push("--server".into());
+            args.push("--quickPlayMultiplayer".into());
             args.push(j.into());
         }
     }
@@ -812,6 +835,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         java: exe,
         args,
         env: vec![("HORIZON_HOME".into(), game_dir.to_string_lossy().into_owned())],
+        stdin: session,
         game_dir,
         log: store::log_path(root, &instance.id),
     })
@@ -992,7 +1016,7 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
         args.extend(["--server".into(), host.into(), "--port".into(), port.unwrap_or(25565).to_string()]);
     }
 
-    Ok(Ready { java: custom.unwrap_or(mojang_java), args, env: Vec::new(), game_dir, log: store::log_path(root, &instance.id) })
+    Ok(Ready { java: custom.unwrap_or(mojang_java), args, env: Vec::new(), stdin: None, game_dir, log: store::log_path(root, &instance.id) })
 }
 
 /// The visible top-level window belonging to a process.
@@ -1118,13 +1142,17 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
         .args(&ready.args)
         .envs(ready.env)
         .current_dir(&ready.game_dir)
-        .stdin(Stdio::null())
+        .stdin(if ready.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(input.try_clone().map_err(log_fail)?)
         .stderr(input)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("Couldn't start Java: {e}. Check that antivirus isn't blocking it."))?;
+        .map_err(|e| format!("Couldn't start the game: {e}. Check that antivirus isn't blocking it."))?;
     s.pid.store(child.id(), Relaxed);
+    if let (Some(text), Some(mut to)) = (&ready.stdin, child.stdin.take()) {
+        // Should the game be gone already, its exit code says so below.
+        let _ = std::io::Write::write_all(&mut to, text.as_bytes());
+    }
     s.set(Phase::Starting, "Starting Minecraft", 0.9);
     let secret = match who {
         Player::Account { token, .. } => Some(token.clone()),
@@ -1205,6 +1233,22 @@ mod tests {
         assert!(failure_reason(log, Some(1)).contains("IllegalStateException: boom"));
         assert!(failure_reason("java.lang.OutOfMemoryError", Some(1)).contains("memory"));
         assert!(failure_reason("", None).contains("unknown"));
+    }
+
+    #[test]
+    fn horizon_needs_an_owner() {
+        let who = Player::Account { name: "Alex".into(), uuid: "u".into(), token: "t".into(), xuid: "x".into(), proof: Proof(()) };
+        let v: serde_json::Value = serde_json::from_str(&horizon_session(&who).unwrap()).unwrap();
+        assert_eq!((v["name"].as_str(), v["uuid"].as_str(), v["access_token"].as_str()), (Some("Alex"), Some("u"), Some("t")));
+        // Refused before anything is downloaded.
+        let dir = std::env::temp_dir().join(format!("overgrove-horizon-{}", std::process::id()));
+        let i: Instance = serde_json::from_value(serde_json::json!({"id":"h","name":"h","version":"26.4.1","loader":"Horizon"})).unwrap();
+        let l = Launch::start(dir.clone(), i, 2048, || Ok(Player::Demo), None, None);
+        while !matches!(l.status().phase, Phase::Failed(_)) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(l.status().phase, Phase::Failed(e) if e.contains("no demo")) && !dir.join("horizon").exists());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

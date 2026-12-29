@@ -34,6 +34,9 @@ impl App {
     }
     pub(super) fn optimize(&mut self) {
         let Some(i) = self.current().cloned() else { return };
+        if self.in_use(&i.id) {
+            return;
+        }
         let vanilla = i.loader == Loader::Vanilla;
         let have: Vec<String> = self.items.iter().map(|i| i.file.clone()).collect();
         let memory = self.good_memory();
@@ -89,6 +92,9 @@ impl App {
     }
     pub(super) fn unoptimize(&mut self) {
         let Some(i) = self.current().cloned() else { return };
+        if self.in_use(&i.id) {
+            return;
+        }
         let path = self.before_path(&i.id);
         let Some(b) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Before>(&b).ok()) else { return };
         let place = self.place(&i);

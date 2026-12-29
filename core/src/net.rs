@@ -72,6 +72,26 @@ pub(crate) fn sha1_of(path: &Path) -> Option<String> {
     Some(hex(&hash.finalize()))
 }
 
+/// Read in pieces: a game download is too big to hold in memory.
+pub(crate) fn sha256_of(path: &Path) -> Option<String> {
+    use windows::Win32::Security::Cryptography::*;
+    let mut f = fs::File::open(path).ok()?;
+    let (mut hash, mut out) = (BCRYPT_HASH_HANDLE::default(), [0u8; 32]);
+    let mut buf = vec![0; 64 * 1024];
+    unsafe {
+        BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash, None, None, 0).ok().ok()?;
+        let done = loop {
+            match f.read(&mut buf) {
+                Ok(0) => break BCryptFinishHash(hash, &mut out, 0).is_ok(),
+                Ok(n) if BCryptHashData(hash, &buf[..n], 0).is_ok() => {}
+                _ => break false,
+            }
+        };
+        let _ = BCryptDestroyHash(hash);
+        done.then(|| hex(&out))
+    }
+}
+
 fn disk(path: &Path, e: std::io::Error) -> String {
     format!("Couldn't write {}: {e}. Check free disk space and that antivirus isn't blocking it.", path.display())
 }
@@ -262,4 +282,18 @@ pub(crate) fn cached(url: &str, path: &Path, sha1: Option<&str>) -> Result<Vec<u
         got.and_then(|()| if sha1.is_some() { Ok(()) } else { keep_if_json(&job.path, path) })
     };
     fs::read(path).map_err(|e| fetched.err().unwrap_or_else(|| format!("Couldn't read {}: {e}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_checked_in_pieces() {
+        let f = std::env::temp_dir().join(format!("overgrove-hash-{}", std::process::id()));
+        fs::write(&f, vec![b'a'; 1_000_000]).unwrap();
+        assert_eq!(sha256_of(&f).unwrap(), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+        fs::remove_file(&f).unwrap();
+        assert!(sha256_of(&f).is_none());
+    }
 }

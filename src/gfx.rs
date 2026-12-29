@@ -117,7 +117,9 @@ impl Gfx {
     pub fn new(hwnd: HWND, dir: &Path, hardware_gpu: bool) -> Result<Gfx> {
         unsafe {
             let (mut dev, mut ctx) = (None, None);
-            let make = |kind, dev: &mut _, ctx: &mut _| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, None, D3D11_SDK_VERSION, Some(dev), None, Some(ctx));
+            // The driver's helper threads keep about 18 MB of buffers, and a scene this small doesn't need them.
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+            let make = |kind, dev: &mut _, ctx: &mut _| D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(dev), None, Some(ctx));
             // Without a usable graphics driver, Windows' own software renderer still shows the launcher.
             if !hardware_gpu || make(D3D_DRIVER_TYPE_HARDWARE, &mut dev, &mut ctx).is_err() {
                 make(D3D_DRIVER_TYPE_WARP, &mut dev, &mut ctx)?;
@@ -299,8 +301,8 @@ impl Gfx {
         self.upload_tiles();
         Ok(())
     }
-    pub fn set_custom_island(&mut self, key: &str, biome: &str, edits: &[IslandEdit], replace: bool) -> Result<()> {
-        let i = island_with_edits(biome, edits, replace, &mut self.tiles);
+    pub fn set_custom_island(&mut self, key: &str, biome: &str, edits: &[IslandEdit], replace: bool, spawn: Option<[i32; 3]>) -> Result<()> {
+        let i = island_with_edits(biome, edits, replace, spawn, &mut self.tiles);
         self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)? });
         self.upload_tiles();
         Ok(())
@@ -376,7 +378,7 @@ impl Gfx {
         let sun_rot = turn(-46.0, -58.0, 0.0);
         let sun_dir = [sun_rot.0[2][0], sun_rot.0[2][1], sun_rot.0[2][2]]; // towards the light
         // In the wardrobe the shadow map covers just the player, so the shadow stays crisp.
-        let (half, focus) = if s.wardrobe() && s.patch() { (4.5, [0.5, 0.5, 0.5]) } else { (25.0, [0.0, 0.0, 0.0]) };
+        let (half, focus) = if s.wardrobe() && s.patch() { (4.5, [s.spawn[0], s.spawn[1] + 0.5, s.spawn[2]]) } else { (25.0, [0.0, 0.0, 0.0]) };
         let mut sun_view = shift([-focus[0], -focus[1], -focus[2]]) * transpose(sun_rot) * shift([0.0, 0.0, -60.0]);
         // Whole-texel steps, so shadows never crawl.
         for k in 0..2 {
@@ -436,9 +438,11 @@ impl Gfx {
             c.VSSetShader(self.vs[1].as_ref(), None);
             self.state(&self.write, None);
             self.with(Ps::Shadow);
-            for (b, ring) in &rings {
-                if let Some(l) = &self.isles[*b].land {
-                    self.draw(l, &Obj { ring: *ring, ..plain });
+            if !s.wardrobe() {
+                for (b, ring) in &rings {
+                    if let Some(l) = &self.isles[*b].land {
+                        self.draw(l, &Obj { ring: *ring, ..plain });
+                    }
                 }
             }
             c.PSSetShader(None::<&ID3D11PixelShader>, None);
@@ -473,20 +477,22 @@ impl Gfx {
             self.draw(&self.card, &Obj { world: scale(170.0, 170.0, 1.0) * cam_rot * shift(at), uv: [1.0, 1.0, 0.0, 0.0], ..plain });
 
             /* land, player, portal frame */
-            self.state(&self.write, Some(0));
-            self.with(Ps::Block);
-            for (b, ring) in &rings {
-                if let Some(l) = &self.isles[*b].land {
-                    self.draw(l, &Obj { ring: *ring, ..plain });
+            if !s.wardrobe() {
+                self.state(&self.write, Some(0));
+                self.with(Ps::Block);
+                for (b, ring) in &rings {
+                    if let Some(l) = &self.isles[*b].land {
+                        self.draw(l, &Obj { ring: *ring, ..plain });
+                    }
                 }
-            }
-            if s.patch() {
-                if let Some(p) = &self.isles[&s.biome].patch {
-                    self.draw(p, &plain);
+                if s.patch() {
+                    if let Some(p) = &self.isles[&s.biome].patch {
+                        self.draw(p, &plain);
+                    }
                 }
-            }
-            for m in &blocks {
-                self.draw(&self.block, &Obj { world: *m, ..plain });
+                for m in &blocks {
+                    self.draw(&self.block, &Obj { world: *m, ..plain });
+                }
             }
             if s.player_visible {
                 self.with(Ps::Skin);
@@ -518,16 +524,18 @@ impl Gfx {
                 self.state(&self.read, Some(1));
             }
             self.with(Ps::Water);
-            for (b, ring) in &rings {
-                let i = &self.isles[*b];
-                let tint = four(water_colour(if *b == s.biome.as_str() { &s.biome_style } else { b }), 0.8);
-                self.bind(1, still.clone());
-                if let Some(m) = &i.water {
-                    self.draw(m, &Obj { ring: *ring, tint, uv: [1.0 / 16.0, 1.0 / 16.0, 10.0, 0.0], ..plain });
-                }
-                self.bind(1, flow.clone());
-                if let Some(m) = &i.falls {
-                    self.draw(m, &Obj { ring: *ring, tint, uv: [0.5 / 16.0, 1.0 / 16.0, 20.0, 0.0], ..plain });
+            if !s.wardrobe() {
+                for (b, ring) in &rings {
+                    let i = &self.isles[*b];
+                    let tint = four(water_colour(if *b == s.biome.as_str() { &s.biome_style } else { b }), 0.8);
+                    self.bind(1, still.clone());
+                    if let Some(m) = &i.water {
+                        self.draw(m, &Obj { ring: *ring, tint, uv: [1.0 / 16.0, 1.0 / 16.0, 10.0, 0.0], ..plain });
+                    }
+                    self.bind(1, flow.clone());
+                    if let Some(m) = &i.falls {
+                        self.draw(m, &Obj { ring: *ring, tint, uv: [0.5 / 16.0, 1.0 / 16.0, 20.0, 0.0], ..plain });
+                    }
                 }
             }
             if s.lit > 0.01 {

@@ -113,7 +113,12 @@ pub fn sha1_of(p: &Path) -> Option<String> {
 
 /// Any picture Windows can read (PNG, JPEG, WebP, GIF), shrunk to fit so it costs little memory.
 pub fn picture(data: &[u8], max: u32) -> Option<Image> {
-    if let Some(img) = crate::tex::decode(data).filter(|i| i.w.max(i.h) <= max && i.w > 0 && i.h > 0) {
+    // One at a time: unpacked side by side, they leave memory in pieces that never goes back to Windows.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // A PNG says its size at the start, so a big one isn't unpacked twice.
+    let side = |at: usize| data.get(at..at + 4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    if (1..=max).contains(&side(16)) && (1..=max).contains(&side(20)) && let Some(img) = crate::tex::decode(data) {
         return Some(img);
     }
     use windows::Win32::{Graphics::Imaging::*, System::Com::*};

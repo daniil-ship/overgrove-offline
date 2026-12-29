@@ -175,6 +175,21 @@ fn lower(s: &str) -> String {
     c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect())
 }
 
+/// The one Minecraft version a server names, as in "Paper 1.20.4". None for lists and ranges: "Requires MC 1.8 / 1.21".
+fn only_version(text: &str) -> Option<&str> {
+    let mut found = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).filter(|w| w.contains('.') && w.split('.').all(|p| p.parse::<u32>().is_ok()));
+    let one = found.next()?;
+    (found.next().is_none() && !text.contains(['-', '+', '/', ','])).then_some(one)
+}
+#[cfg(test)]
+#[test]
+fn a_range_of_versions_is_no_warning() {
+    assert_eq!((only_version("Paper 1.20.4"), only_version("26.4.1")), (Some("1.20.4"), Some("26.4.1")));
+    for t in ["Requires MC 1.8 / 1.21", "Velocity 1.7.2-26.4", "BungeeCord 1.8.x", "Fun server", ""] {
+        assert_eq!(only_version(t), None, "{t}");
+    }
+}
+
 impl App {
     pub fn new(hwnd: HWND, dev_tex: Option<PathBuf>) -> App {
         let mut store = Store::open();
@@ -368,6 +383,17 @@ impl App {
     /// The game has the screen, so there is nothing to draw.
     pub fn resting(&self) -> bool {
         self.launch.as_ref().is_some_and(|l| l.status().phase == Phase::Playing) && (self.scene.act == Act::Inside && self.scene.act_seconds() > 1.2 || !self.scene.motion)
+    }
+    fn running(&self, id: &str) -> bool {
+        self.launch.is_some() && self.playing_id == id || self.background_runs.iter().any(|r| r.id == id)
+    }
+    /// Says so, and answers true, when this instance is being played and its files are better left alone.
+    fn in_use(&mut self, id: &str) -> bool {
+        let on = self.running(id);
+        if on {
+            self.say("That instance is running. Close its game first.");
+        }
+        on
     }
     pub fn start(&mut self, id: &str, join: Option<String>) {
         if self.launch.is_some() {
@@ -1000,7 +1026,7 @@ impl App {
                 let (head_extra, head_color, state, c, favicon) = match &ping {
                     Ping::Checking => (String::new(), t.soft, "Checking".into(), t.soft, None),
                     Ping::Online { players, latency_ms, version, motd, favicon, .. } => {
-                        let mismatch = !version.is_empty() && !version.contains(&inst.version);
+                        let mismatch = only_version(version).is_some_and(|v| v != inst.version) && !motd.contains(&inst.version);
                         let extra = if mismatch {
                             format!(" · {}ms · {version}", latency_ms)
                         } else {
@@ -1535,6 +1561,9 @@ impl App {
                 }
                 if u.button("really remove", r(x + half + 8.0, foot, half, 48.0), Kind::Danger, None, "Delete", "", true) {
                     self.sheet = None;
+                    if self.in_use(&i) {
+                        return;
+                    }
                     if let Err(e) = self.store.remove(&i) {
                         self.say(e);
                     }
@@ -1545,8 +1574,11 @@ impl App {
                 }
             }
             Sheet::SignInPrompt(inst_id, join) => {
-                u.block("You aren't signed in yet. You must sign in with a legitimate Microsoft account that owns Minecraft to play the full game, or you can play in Minecraft's official Demo Mode.", x, p.y + 72.0, iw, 15.0, false, t.soft);
-                let half = (iw - 8.0) / 2.0;
+                // Horizon has no demo, so there is nothing to offer without an owner.
+                let demo = self.store.instances.iter().any(|i| i.id == inst_id && i.loader != Loader::Horizon);
+                let words = if demo { "You aren't signed in yet. You must sign in with a legitimate Microsoft account that owns Minecraft to play the full game, or you can play in Minecraft's official Demo Mode." } else { "Horizon has no demo mode. Sign in with the Microsoft account that owns Minecraft to play it." };
+                u.block(words, x, p.y + 72.0, iw, 15.0, false, t.soft);
+                let half = if demo { (iw - 8.0) / 2.0 } else { iw };
                 if u.button("prompt signin", r(x, foot, half, 48.0), Kind::Primary, None, "Sign in", "", true) {
                     self.sheet = None;
                     self.open(Sheet::Accounts);
@@ -1554,7 +1586,7 @@ impl App {
                         self.sign_in();
                     }
                 }
-                if u.button("prompt demo", r(x + half + 8.0, foot, half, 48.0), Kind::Quiet, None, "Play Demo Mode", "", true) {
+                if demo && u.button("prompt demo", r(x + half + 8.0, foot, half, 48.0), Kind::Quiet, None, "Play Demo Mode", "", true) {
                     self.sheet = None;
                     self.start_confirmed(&inst_id, join);
                 }

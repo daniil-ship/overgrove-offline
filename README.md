@@ -2,13 +2,14 @@
 
 # Overgrove
 
-A small, fast Minecraft: Java Edition launcher for Windows. One file of about 6 MB, around 100 MB of memory, written in Rust. Your instances live on floating islands, and pressing Play builds a portal that opens when the game does.
+A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 MB, around 100 MB of memory, written in Rust. Your instances live on floating islands, and pressing Play builds a portal that opens when the game does.
 
 ![The home page](docs/home.png)
 
 ## What it does
 
 - **Instances** for every Minecraft version, with Fabric, Quilt, Forge and NeoForge. Java is fetched for you.
+- **Horizon**, the open-source Rust remake of the game, with its own mod library. It needs an account that owns Minecraft: it has no demo.
 - **Modrinth inside:** mods, resource packs, shaders, data packs and modpacks, with every filter, held to the version and loader of the instance.
 - **Optimize** adds well-known performance mods and a sensible amount of memory, and can undo it.
 - **Skins:** a wardrobe, one-click outfits, a skin editor that paints on the player, and skins by player name.
@@ -28,7 +29,7 @@ Overgrove is removed from Windows' list of apps. Your worlds and instances stay 
 
 ## Accounts
 
-Playing the full game needs a Microsoft account that owns Minecraft. Without one, Minecraft starts in its official demo mode. Offline profiles are available once such an account has been added.
+Playing the full game needs a Microsoft account that owns Minecraft. Without one, Minecraft starts in its official demo mode, and Horizon doesn't start. Offline profiles are available once such an account has been added.
 
 ## Build it
 
@@ -48,6 +49,7 @@ There is no Overgrove server and nothing is counted. See [`PRIVACY.md`](PRIVACY.
 
 - [Modrinth](https://modrinth.com) for its open API.
 - [Fabric](https://fabricmc.net), [Quilt](https://quiltmc.org), [NeoForge](https://neoforged.net) and [Forge](https://minecraftforge.net). Forge's installer asks launchers to point to its author's page: [LexManos on Patreon](https://www.patreon.com/LexManos/).
+- [Horizon](https://github.com/horizon-rust/horizon) and [Adoptium](https://adoptium.net), whose downloads are checked before they are used.
 - The [Inter](https://rsms.me/inter/) typeface, under the SIL Open Font License.
 
 ## Licence

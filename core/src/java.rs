@@ -114,7 +114,12 @@ pub fn install_adoptium(root: &Path, major: u32, progress: &dyn Fn(&str, f32) ->
     let runtimes = root.join("runtimes");
     fs::create_dir_all(&runtimes).map_err(|e| format!("Couldn't create runtimes folder: {e}"))?;
     let zip_path = runtimes.join(format!("adoptium-{major}.zip"));
-    let url = format!("https://api.adoptium.net/v3/binary/latest/{major}/ga/windows/x64/jdk/hotspot/normal/eclipse");
+    let list: serde_json::Value = serde_json::from_str(&net::text(&format!("https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture=x64&image_type=jdk&os=windows&vendor=eclipse"))?).unwrap_or_default();
+    let package = &list[0]["binary"]["package"];
+    let (Some(url), Some(sha256)) = (package["link"].as_str().filter(|u| u.starts_with("https://github.com/adoptium/")), package["checksum"].as_str()) else {
+        return Err(format!("Adoptium has no Java {major} with a checksum right now. Try again later."));
+    };
+    let url = url.to_string();
     let cancel = AtomicBool::new(false);
     if !progress(&format!("Downloading Java {major} from Adoptium"), 0.05) {
         return Err(CANCELLED.into());
@@ -128,6 +133,10 @@ pub fn install_adoptium(root: &Path, major: u32, progress: &dyn Fn(&str, f32) ->
     if cancel.load(Relaxed) {
         let _ = fs::remove_file(&zip_path);
         return Err(CANCELLED.into());
+    }
+    if !net::sha256_of(&zip_path).is_some_and(|h| h.eq_ignore_ascii_case(sha256)) {
+        let _ = fs::remove_file(&zip_path);
+        return Err("Java didn't match its checksum, so it was thrown away. Try again later.".into());
     }
     let dest = runtimes.join(format!("adoptium-{major}"));
     let _ = fs::remove_dir_all(&dest);

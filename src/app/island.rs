@@ -306,7 +306,7 @@ impl App {
         if let Some(file) = load_island(&self.store.root, id) {
             if !file.edits.is_empty() || file.replace || file.spawn.is_some() {
                 let biome = if file.biome.is_empty() { if base.is_empty() { "forest" } else { base } } else { &file.biome };
-                if g.set_custom_island(&format!("custom:{id}"), biome, &file.edits, file.replace).is_ok() {
+                if g.set_custom_island(&format!("custom:{id}"), biome, &file.edits, file.replace, file.spawn).is_ok() {
                     self.scene.set_spawn(file.spawn);
                     self.custom_islands.insert(id.to_string(), file);
                     return;
@@ -326,7 +326,7 @@ impl App {
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| if i.biome.is_empty() { "forest".into() } else { i.biome.clone() });
         let (replace, spawn, edits) = existing.map_or((false, None, Vec::new()), |f| (f.replace, f.spawn, f.edits));
-        let _ = g.set_custom_island(&format!("custom:{}", i.id), &base_biome, &edits, replace);
+        let _ = g.set_custom_island(&format!("custom:{}", i.id), &base_biome, &edits, replace, spawn);
         self.scene.set_spawn(spawn);
         let materials = scan_materials(&self.tex_dir);
         let selected = materials.first().map_or_else(|| "grass_block".into(), |m| m.id.clone());
@@ -367,7 +367,7 @@ impl App {
             return;
         }
         self.record(|inst| inst.biome = biome.clone());
-        let _ = g.set_custom_island(&format!("custom:{}", i.id), &biome, &saved.edits, saved.replace);
+        let _ = g.set_custom_island(&format!("custom:{}", i.id), &biome, &saved.edits, saved.replace, saved.spawn);
         self.scene.set_spawn(saved.spawn);
         if let Some(ed) = &mut self.island_editor {
             if ed.instance_id == i.id {
@@ -393,7 +393,7 @@ impl App {
             self.say(e);
             return;
         }
-        let _ = g.set_custom_island(&format!("custom:{}", ed.instance_id), &ed.base_biome, &ed.edits, ed.replace);
+        let _ = g.set_custom_island(&format!("custom:{}", ed.instance_id), &ed.base_biome, &ed.edits, ed.replace, ed.spawn);
         self.scene.set_spawn(ed.spawn);
         if ed.edits.is_empty() && !ed.replace && ed.spawn.is_none() {
             self.custom_islands.remove(&ed.instance_id);

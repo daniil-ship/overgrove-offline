@@ -868,10 +868,10 @@ pub struct Island {
 }
 
 pub fn island(biome: &str, tiles: &mut Tiles) -> Island {
-    island_with_edits(biome, &[], false, tiles)
+    island_with_edits(biome, &[], false, None, tiles)
 }
 
-pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles: &mut Tiles) -> Island {
+pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, spawn: Option<[i32; 3]>, tiles: &mut Tiles) -> Island {
     let mut w = if replace { World::empty() } else { generate(biome) };
     apply_edits(&mut w, edits);
     let mut out = Island::default();
@@ -883,21 +883,46 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles
     let tile = |id: u8, fi: usize| layers[id as usize][fi.min(2)];
     const ALL: [u8; 4] = [0, 0, 16, 16];
 
-    for x in -1i32..=1 {
-        for z in -1i32..=1 {
-            let low = if x != 0 || z != 0 { -1 - (hash(x, 4, z) * 2.2) as i32 } else { -4 };
-            for y in low..0 {
+    let [px, py, pz] = spawn.unwrap_or([0, -1, 0]);
+    for dx in -1i32..=1 {
+        for dz in -1i32..=1 {
+            let (x, z) = (px + dx, pz + dz);
+            let low = py + 1 + if dx != 0 || dz != 0 { -1 - (hash(dx, 4, dz) * 2.2) as i32 } else { -4 };
+            for y in low..=py {
                 if !w.solid(x, y, z) {
                     continue;
                 }
                 let id = w.at(x, y, z);
                 out.patch.centre = [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
                 for (fi, f) in FACES.iter().enumerate() {
-                    // Skip faces hidden between two blocks of the patch: they would only fight for the same pixels.
+                    // Skip faces hidden between two solid blocks of the patch: they would only fight for the same pixels.
                     let n = [x + f.0[0], y + f.0[1], z + f.0[2]];
-                    let hidden = n[0].abs() <= 1 && n[2].abs() <= 1 && n[1] < 0 && n[1] >= if n[0] != 0 || n[2] != 0 { -1 - (hash(n[0], 4, n[2]) * 2.2) as i32 } else { -4 };
+                    let (ndx, ndz) = (n[0] - px, n[2] - pz);
+                    let nlow = py + 1 + if ndx != 0 || ndz != 0 { -1 - (hash(ndx, 4, ndz) * 2.2) as i32 } else { -4 };
+                    let hidden = ndx.abs() <= 1 && ndz.abs() <= 1 && n[1] <= py && n[1] >= nlow && w.solid(n[0], n[1], n[2]);
                     if !hidden {
                         out.patch.quad(f.1.map(|c| [(x + c[0]) as f32, (y + c[1]) as f32, (z + c[2]) as f32]), fi, tile(id, fi), ALL, FULL, [1.0; 2]);
+                    }
+                }
+            }
+        }
+    }
+    if out.patch.v.is_empty() {
+        let fallback_id = palette_block(&mut w, "grass_block");
+        let fallback_tiles = {
+            let t = &w.types[fallback_id as usize];
+            let side = if t.side.ends_with("_post") { &t.top } else { &t.side };
+            [tiles.id(&t.top), tiles.id(&t.bottom), tiles.id(side)]
+        };
+        for dx in -1i32..=1 {
+            for dz in -1i32..=1 {
+                let (x, y, z) = (px + dx, py, pz + dz);
+                out.patch.centre = [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
+                for (fi, f) in FACES.iter().enumerate() {
+                    let (ndx, ndz) = (dx + f.0[0], dz + f.0[2]);
+                    let hidden = f.0[1] == 0 && ndx.abs() <= 1 && ndz.abs() <= 1;
+                    if !hidden {
+                        out.patch.quad(f.1.map(|c| [(x + c[0]) as f32, (y + c[1]) as f32, (z + c[2]) as f32]), fi, fallback_tiles[fi.min(2)], ALL, FULL, [1.0; 2]);
                     }
                 }
             }
@@ -1094,5 +1119,7 @@ mod tests {
         assert_eq!(decoded.biome, f.biome);
         assert_eq!(decoded.spawn, f.spawn);
         assert_eq!(decoded.edits, f.edits);
+
+        assert!(!island_with_edits("forest", &f.edits, true, Some([2, 0, 2]), &mut Tiles::default()).patch.v.is_empty());
     }
 }

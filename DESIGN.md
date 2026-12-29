@@ -22,6 +22,8 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | `src/gfx.rs`, `src/shaders` | Drawing (Direct3D 11) |
 | `src/tex.rs` | Textures and skins |
 | `src/app/browse.rs`, `jobs.rs` | Modrinth: search, filters, details, downloads in a queue |
+| `src/horizon_mods.rs` | Horizon's mod library: what this build loads, checks, switching mods on |
+| `src/schematic.rs`, `src/app/island.rs` | Custom islands: the editor, and reading schematics |
 | `src/app/manage.rs`, `optimize.rs` | One instance: content, worlds and backups, pictures, log, options, Optimize and its undo |
 | `src/app/new.rs` | New instance, bringing in from other launchers and files |
 | `src/app/looks.rs`, `paint.rs` | Skins, outfits, capes, NameMC pick-up, the skin editor |
@@ -39,6 +41,9 @@ Arguments: `--install` (no window), `--uninstall [--quiet]`, `--portable`. A fil
 - Offline accounts unlock only after a Microsoft account that owns Minecraft has signed in.
 - Imported instances never bring their own Java path or Java arguments: those could start any program.
 - Updates run only when the download matches the SHA-256 that GitHub reports.
+- Horizon starts only for an account that owns Minecraft: it has no demo and would play the whole game. The sign-in goes to its standard input, never to a file or the command line.
+- Horizon, its mods and Adoptium's Java are used only when their SHA-256 matches.
+- While an instance is being played it can't be deleted, repaired or optimized, and Overgrove doesn't update itself.
 - NameMC is opened in the player's browser, never read by the launcher.
 
 ## Why there are no gaps
