@@ -50,6 +50,7 @@ enum Sheet {
     Player,
     Server(Option<usize>),
     Remove(String),
+    SignInPrompt(String, Option<String>),
     /// A mod was chosen for an instance that cannot run mods yet.
     Loader(crate::modrinth::Kind, String, String),
 }
@@ -129,6 +130,7 @@ pub struct App {
     launcher_since: u64,
     last_presence: Option<(String, String)>,
     minimized_for_launch: bool,
+    browsing_while_playing: bool,
     last_update_check: Instant,
 }
 
@@ -176,7 +178,7 @@ impl App {
             textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), since: None, recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             manage: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, last_update_check: Instant::now(),
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, browsing_while_playing: false, last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
@@ -347,6 +349,16 @@ impl App {
         if self.launch.is_some() {
             return;
         }
+        if self.accounts.current().is_none() {
+            self.open(Sheet::SignInPrompt(id.into(), join));
+            return;
+        }
+        self.start_confirmed(id, join);
+    }
+    fn start_confirmed(&mut self, id: &str, join: Option<String>) {
+        if self.launch.is_some() {
+            return;
+        }
         self.select(id);
         let Some(mut i) = self.current().cloned() else {
             self.say("Create an instance first.");
@@ -360,6 +372,7 @@ impl App {
         }
         self.playing = i.name.clone();
         self.minimized_for_launch = false;
+        self.browsing_while_playing = false;
         (self.note, self.sheet, self.trying, self.editor, self.island_editor) = (None, None, None, None, None);
         self.scene.island_edit = false;
         self.scene.hold = false;
@@ -414,6 +427,13 @@ impl App {
         self.watch_signin();
         self.watch_downloads();
         self.tell_discord();
+        if self.capes.is_none() {
+            if let Some(account) = self.microsoft() {
+                self.capes = Some(Err(String::new()));
+                let root = self.store.root.clone();
+                self.later(move || capes(&root, &account), |a, r| a.capes = Some(r));
+            }
+        }
         if self.store.settings.updates && self.welcome.is_none() && self.launch.is_none() && self.newer.is_none() && self.last_update_check.elapsed().as_secs() >= 900 {
             self.last_update_check = Instant::now();
             self.look_for_update(false);
@@ -437,10 +457,12 @@ impl App {
                     }
                     self.scene.progress = 1.0;
                     // Only walk through a portal that stands.
-                    if self.scene.act == Act::Build && self.scene.portal_stands() {
-                        self.scene.act(Act::Light);
-                    } else if self.scene.act == Act::Light && self.scene.act_seconds() > 1.25 {
-                        self.scene.act(Act::Enter);
+                    if !self.browsing_while_playing {
+                        if self.scene.act == Act::Build && self.scene.portal_stands() {
+                            self.scene.act(Act::Light);
+                        } else if self.scene.act == Act::Light && self.scene.act_seconds() > 1.25 {
+                            self.scene.act(Act::Enter);
+                        }
                     }
                 }
                 p => {
@@ -453,6 +475,7 @@ impl App {
                     }
                     self.launch = None;
                     self.minimized_for_launch = false;
+                    self.browsing_while_playing = false;
                     self.refresh_recent_worlds();
                     self.scene.act(Act::Idle);
                 }
@@ -555,8 +578,17 @@ impl App {
             }
         }
     }
+    pub fn active_cape(&self) -> Option<String> {
+        self.capes
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|c| c.active && !c.url.is_empty())
+            .map(|c| c.url.clone())
+    }
     pub fn go(&mut self, p: Page) {
-        if self.launch.is_none() {
+        if self.launch.is_none() || self.browsing_while_playing {
             // Paint that isn't saved stays on the easel.
             if self.editor.as_ref().is_some_and(|e| e.changed) {
                 self.scene.go(Page::Skins);
@@ -625,12 +657,20 @@ impl App {
         };
         u.theme = theme_for(dark, &self.store.settings.accent);
         u.motion = self.store.settings.motion;
+        if let Some(url) = self.active_cape() {
+            self.ask_picture(&url, 2048);
+            if !g.has_drawn(&url) {
+                if let Some(Some(img)) = self.jobs.arrived.get(&url).cloned() {
+                    g.put_image(&url, &img);
+                }
+            }
+        }
         if self.welcome.is_some() {
             self.welcome_panel(u);
             self.note(u);
             return;
         }
-        let idle = self.launch.is_none() && self.scene.act == Act::Idle;
+        let idle = (self.launch.is_none() || self.browsing_while_playing) && self.scene.act == Act::Idle;
         let modal = self.sheet.is_some() || self.menu.is_some();
         if u.keys.contains(&Key::Escape) {
             if self.menu.is_some() {
@@ -1102,6 +1142,21 @@ impl App {
         let t = u.theme;
         let s = self.launch.as_ref().map(|l| l.status());
         let playing = s.as_ref().is_some_and(|s| s.phase == Phase::Playing);
+        if playing && self.browsing_while_playing {
+            let label = format!("Playing {}", self.playing);
+            let sw = u.button_width("Stop", false, false);
+            let lw = u.measure(&label, 14.0, true).min(240.0);
+            let pw = lw + sw + 52.0;
+            let p = r(u.size[0] - 28.0 - pw, u.size[1] - 28.0 - 52.0, pw, 52.0);
+            u.panel(p, 20.0);
+            u.text(&label, p.x + 18.0, p.y + 18.0, lw + 4.0, 14.0, true, t.ink);
+            if u.button("stop", r(p.x + p.w - 12.0 - sw, p.y + 8.0, sw, 36.0), Kind::Quiet, None, "Stop", "", true) {
+                if let Some(l) = &self.launch {
+                    l.cancel();
+                }
+            }
+            return;
+        }
         let title = format!("{} {}", if playing { "Playing" } else { "Opening" }, self.playing);
         let words = if playing { "Overgrove rests until you come back.".into() } else { s.map_or(String::new(), |s| s.text) };
         let th = u.block_height(&title, 372.0, 26.0, true);
@@ -1115,6 +1170,13 @@ impl App {
         if u.button("stop", r(p.x + 24.0, p.y + ph - 62.0, bw, 42.0), Kind::Quiet, None, label, "", true) {
             if let Some(l) = &self.launch {
                 l.cancel();
+            }
+        }
+        if playing {
+            let back_w = u.button_width("Back", true, false);
+            if u.button("back", r(p.x + 34.0 + bw, p.y + ph - 62.0, back_w, 42.0), Kind::Quiet, Some("back"), "Back", "", true) {
+                self.browsing_while_playing = true;
+                self.scene.act(Act::Idle);
             }
         }
     }
@@ -1175,7 +1237,7 @@ impl App {
         (u.alpha, u.live) = (a, on && self.menu.is_none());
         u.fill(r(0.0, 0.0, w, h), 0.0, [0.03, 0.05, 0.08, 0.38]);
         u.over = true;
-        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::Loader(..) => 256.0 };
+        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
         let pw = match s { Sheet::New | Sheet::Settings | Sheet::Import | Sheet::Report => 540.0, _ => 480.0f32 }.min(w - 40.0);
         let p = r((w - pw) / 2.0, (h - ph) / 2.0 + 12.0 * (1.0 - a), pw, ph);
         u.panel(p, 28.0);
@@ -1190,6 +1252,7 @@ impl App {
             Sheet::Server(None) => "Add a server",
             Sheet::Server(Some(_)) => "Edit server",
             Sheet::Remove(_) => "Delete this instance?",
+            Sheet::SignInPrompt(..) => "Sign in to play Minecraft",
             Sheet::Loader(..) => "Add a mod loader?",
         };
         u.text(title, x, p.y + 24.0, iw - 50.0, 24.0, true, t.ink);
@@ -1270,6 +1333,22 @@ impl App {
                     if self.current().is_none() {
                         self.select(&next);
                     }
+                }
+            }
+            Sheet::SignInPrompt(inst_id, join) => {
+                u.block("You aren't signed in yet. You must sign in with a legitimate Microsoft account that owns Minecraft to play the full game, or you can play in Minecraft's official Demo Mode.", x, p.y + 72.0, iw, 15.0, false, t.soft);
+                let half = (iw - 8.0) / 2.0;
+                if u.button("prompt signin", r(x, foot, half, 48.0), Kind::Primary, None, "Sign in", "", true) {
+                    self.sheet = None;
+                    self.part = settings::Part::Accounts;
+                    self.open(Sheet::Settings);
+                    if !crate::config::MICROSOFT_APP.is_empty() {
+                        self.sign_in();
+                    }
+                }
+                if u.button("prompt demo", r(x + half + 8.0, foot, half, 48.0), Kind::Quiet, None, "Play Demo Mode", "", true) {
+                    self.sheet = None;
+                    self.start_confirmed(&inst_id, join);
                 }
             }
         }

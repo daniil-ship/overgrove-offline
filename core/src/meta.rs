@@ -118,7 +118,7 @@ fn vanilla(root: &Path, id: &str) -> Result<Version, String> {
 pub(crate) fn resolve(root: &Path, mc: &str, loader: Loader, loader_version: Option<&str>, cancel: &AtomicBool) -> Result<(Version, Option<Install>), String> {
     let base = vanilla(root, mc)?;
     let api = match loader {
-        Loader::Vanilla => return Ok((base, None)),
+        Loader::Vanilla | Loader::Horizon => return Ok((base, None)),
         Loader::Fabric => "https://meta.fabricmc.net/v2",
         Loader::Quilt => "https://meta.quiltmc.org/v3",
         Loader::Forge | Loader::NeoForge => {

@@ -33,10 +33,12 @@ pub struct Browse {
     loading: bool,
     typed: Option<(String, Instant)>,
     open: Option<Detail>,
+    horizon_index: Option<Result<Vec<crate::horizon_mods::HorizonProject>, String>>,
+    horizon_loading: bool,
 }
 impl Default for Browse {
     fn default() -> Self {
-        Browse { text: Field::default(), q: Query::default(), fits: true, mc: String::new(), loader: Loader::Vanilla, world: 0, worlds: vec![], hits: vec![], total: 0, error: None, asked: None, turn: 0, loading: false, typed: None, open: None }
+        Browse { text: Field::default(), q: Query::default(), fits: true, mc: String::new(), loader: Loader::Vanilla, world: 0, worlds: vec![], hits: vec![], total: 0, error: None, asked: None, turn: 0, loading: false, typed: None, open: None, horizon_index: None, horizon_loading: false }
     }
 }
 fn short(n: u64) -> String {
@@ -72,6 +74,9 @@ impl App {
             self.install(self.browse.q.kind, &h.project_id, &h.title, None);
         }
     }
+    fn is_horizon(&self) -> bool {
+        self.current().is_some_and(|i| i.loader == Loader::Horizon)
+    }
     fn lock(&self) -> Option<Lock> {
         let b = &self.browse;
         if b.fits && b.q.kind != What::ModPack {
@@ -81,6 +86,16 @@ impl App {
     }
     /// Searches again when anything about the question changed.
     pub(super) fn look_again(&mut self) {
+        if self.is_horizon() {
+            if self.browse.horizon_index.is_none() && !self.browse.horizon_loading {
+                self.browse.horizon_loading = true;
+                self.later(crate::horizon_mods::fetch_index, |a, r| {
+                    a.browse.horizon_loading = false;
+                    a.browse.horizon_index = Some(r.map(|idx| idx.projects));
+                });
+            }
+            return;
+        }
         let lock = self.lock();
         let worlds = self.current().map(|i| self.place(i).worlds()).unwrap_or_default();
         if self.versions.is_none() {
@@ -286,6 +301,10 @@ impl App {
             x += bw + 2.0;
         }
         let view = r(p.x + 12.0, p.y + 126.0, p.w - 24.0, p.h - 138.0);
+        if self.is_horizon() {
+            self.horizon_results(u, view);
+            return;
+        }
         if let Some(e) = self.browse.error.clone() {
             let eh = u.block(&e, view.x + 12.0, view.y + 14.0, view.w - 24.0, 15.0, false, t.bad);
             if u.button("search again", r(view.x + 10.0, view.y + 28.0 + eh, 104.0, 42.0), Kind::Quiet, None, "Try again", "", true) {
@@ -338,6 +357,94 @@ impl App {
         u.clip_to(None);
     }
 
+    fn horizon_results(&mut self, u: &mut Ui, view: Rect) {
+        let t = u.theme;
+        match self.browse.horizon_index.clone() {
+            None => {
+                let msg = if self.browse.horizon_loading { "Loading Horizon mod library..." } else { "Starting Horizon mod library..." };
+                u.text(msg, view.x + 12.0, view.y + 14.0, view.w - 24.0, 15.0, false, t.soft);
+            }
+            Some(Err(e)) => {
+                let eh = u.block(&e, view.x + 12.0, view.y + 14.0, view.w - 24.0, 15.0, false, t.bad);
+                if u.button("horizon again", r(view.x + 10.0, view.y + 28.0 + eh, 104.0, 42.0), Kind::Quiet, None, "Try again", "", true) {
+                    self.browse.horizon_index = None;
+                    self.look_again();
+                }
+            }
+            Some(Ok(projects)) => {
+                let q = self.browse.text.text.trim().to_lowercase();
+                let kind = self.browse.q.kind;
+                let mut list: Vec<crate::horizon_mods::HorizonProject> = projects
+                    .into_iter()
+                    .filter(|p| crate::horizon_mods::matches_kind(&p.kind, kind) && !p.versions.is_empty())
+                    .filter(|p| {
+                        q.is_empty()
+                            || p.name.to_lowercase().contains(&q)
+                            || p.summary.to_lowercase().contains(&q)
+                            || p.id.to_lowercase().contains(&q)
+                            || p.authors.iter().any(|a| a.to_lowercase().contains(&q))
+                    })
+                    .collect();
+                match self.browse.q.sort {
+                    1 => list.sort_by(|a, b| b.downloads.cmp(&a.downloads)),
+                    2 => list.sort_by(|a, b| {
+                        let pa = a.versions.first().map_or("", |v| v.published.as_str());
+                        let pb = b.versions.first().map_or("", |v| v.published.as_str());
+                        pb.cmp(pa)
+                    }),
+                    _ => list.sort_by(|a, b| b.downloads.cmp(&a.downloads)),
+                }
+                if list.is_empty() {
+                    u.text("No Horizon projects match that search.", view.x + 12.0, view.y + 14.0, view.w - 24.0, 15.0, false, t.soft);
+                    return;
+                }
+                const ROW: f32 = 84.0;
+                let off = u.scroll("results", view, list.len() as f32 * ROW);
+                u.clip_to(Some(view));
+                let inst = self.current().cloned();
+                for (n, p) in list.iter().enumerate().skip((off / ROW) as usize).take((view.h / ROW) as usize + 2) {
+                    let b = r(view.x, view.y + n as f32 * ROW - off, view.w - 10.0, ROW);
+                    let ver = &p.versions[0];
+                    let file_name = ver.file.name.clone();
+                    let folder = crate::horizon_mods::install_folder(&p.kind);
+                    let already = inst.as_ref().is_some_and(|i| self.store.game_dir(&i.id).join(folder).join(&file_name).is_file());
+                    let busy = self.busy(&p.id);
+                    let label = if busy { "Adding" } else if already { "Added" } else { "Add" };
+                    let bw = u.button_width(label, already, false).max(78.0);
+                    self.picture(u, p.icon.as_deref().unwrap_or(""), 96, r(b.x + 12.0, b.y + 14.0, 56.0, 56.0), 14.0);
+                    let (tx, tw) = (b.x + 84.0, b.w - bw - 118.0);
+                    let author = p.authors.first().map_or("Horizon", |a| a.as_str());
+                    let nw = u.measure(&p.name, 16.0, true).min(tw * 0.7);
+                    u.text(&p.name, tx, b.y + 13.0, nw + 1.0, 16.0, true, t.ink);
+                    u.text(&format!("by {author}"), tx + nw + 8.0, b.y + 15.0, tw - nw - 8.0, 14.0, false, t.soft);
+                    u.text(&p.summary, tx, b.y + 35.0, tw, 14.0, false, t.ink);
+                    u.text(&format!("{} · v{} · {} downloads", p.kind, ver.version, short(p.downloads)), tx, b.y + 56.0, tw, 13.0, false, t.soft);
+                    if u.button(&format!("hadd {}", p.id), r(b.x + b.w - bw - 10.0, b.y + 22.0, bw, 40.0), if already || busy { Kind::Ghost } else { Kind::Primary }, already.then_some("check"), label, "", !already && !busy) {
+                        if let Some(i) = inst.clone() {
+                            let file = ver.file.clone();
+                            let pname = p.name.clone();
+                            let dest = self.store.game_dir(&i.id).join(folder).join(&file.name);
+                            let iname = i.name.clone();
+                            self.job(&p.id, &format!("Adding {pname}"), move |tick| {
+                                tick("Downloading", 0.2);
+                                crate::horizon_mods::download_and_verify(&file, &dest, &|bytes| {
+                                    let frac = if file.size > 0 { 0.2 + (bytes as f32 / file.size as f32) * 0.7 } else { 0.5 };
+                                    tick("Downloading", frac)
+                                })?;
+                                tick("Verifying", 0.95);
+                                Ok((pname, iname))
+                            }, |a, (pname, iname)| {
+                                a.reload_items();
+                                a.say(format!("Added {pname} to {iname}."));
+                            });
+                        }
+                    }
+                }
+                u.clip_to(None);
+            }
+        }
+    }
+
     fn filters(&mut self, u: &mut Ui, p: Rect) {
         let t = u.theme;
         let view = r(p.x + 8.0, p.y + 12.0, p.w - 16.0, p.h - 24.0);
@@ -363,6 +470,18 @@ impl App {
                 changed = true;
             }
             y += 74.0;
+            if i.loader == Loader::Horizon {
+                u.fill(r(x - 2.0, y, iw + 4.0, 86.0), 14.0, t.sunk);
+                u.text("Horizon Mod Library", x + 12.0, y + 12.0, iw - 20.0, 14.0, true, t.ink);
+                u.block("Showing mods, packs and shaders from playhorizon.dev/mods.", x + 12.0, y + 34.0, iw - 20.0, 12.5, false, t.soft);
+                y += 96.0;
+                u.clip_to(None);
+                u.set_height("filters", y - top);
+                if changed {
+                    self.look_again();
+                }
+                return;
+            }
             if u.switch("fits", r(x - 12.0, y, iw + 24.0, 56.0), "Only what fits", &describe(&i), self.browse.fits) {
                 self.browse.fits ^= true;
                 changed = true;

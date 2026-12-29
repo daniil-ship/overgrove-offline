@@ -4,6 +4,7 @@ mod access;
 mod app;
 mod config;
 mod gfx;
+mod horizon_mods;
 mod math;
 mod modrinth;
 mod net;
@@ -178,7 +179,8 @@ fn run() -> Result<()> {
         DragAcceptFiles(hwnd, true);
 
         let mut app = App::new(hwnd, std::env::var_os("OVERGROVE_TEX").filter(|v| !v.is_empty()).map(PathBuf::from));
-        let mut gfx = Gfx::new(hwnd, app.tex_dir())?;
+        let mut gpu_accel = app.store.settings.gpu_acceleration;
+        let mut gfx = Gfx::new(hwnd, app.tex_dir(), gpu_accel)?;
         let mut ui = Ui::new(&gfx.dev)?;
         let mut script = Script::load();
         let _ = ShowWindow(hwnd, if std::env::var_os("OVERGROVE_MAX").is_some() { SW_SHOWMAXIMIZED } else if script.on() { SW_SHOWNOACTIVATE } else { SW_SHOW });
@@ -211,6 +213,14 @@ fn run() -> Result<()> {
                 return Ok(());
             }
             app.tick();
+            if app.store.settings.gpu_acceleration != gpu_accel {
+                gpu_accel = app.store.settings.gpu_acceleration;
+                drop(ui);
+                drop(gfx);
+                gfx = Gfx::new(hwnd, app.tex_dir(), gpu_accel)?;
+                ui = Ui::new(&gfx.dev)?;
+                input(|i| i.resized = true);
+            }
             if tidied.elapsed().as_secs() >= 10 {
                 tidied = Instant::now();
                 win::tidy();
@@ -290,7 +300,8 @@ fn run() -> Result<()> {
             app.scene.step(dt);
             let back: ID3D11Texture2D = gfx.swap.GetBuffer(0)?;
             let skin = app.skin();
-            gfx.render(&app.scene, &skin, size, &back)?;
+            let cape = app.active_cape();
+            gfx.render(&app.scene, &skin, cape.as_deref(), size, &back)?;
             let wants = access::wants();
             (ui.asked, ui.typed) = (wants.press, wants.typed);
             if wants.focus.is_some() {
@@ -316,7 +327,7 @@ fn run() -> Result<()> {
                 // The graphics driver restarted (an update, a crash): build everything again.
                 drop(ui);
                 drop(gfx);
-                gfx = Gfx::new(hwnd, app.tex_dir())?;
+                gfx = Gfx::new(hwnd, app.tex_dir(), gpu_accel)?;
                 ui = Ui::new(&gfx.dev)?;
                 input(|i| i.resized = true);
             } else if r == DXGI_STATUS_OCCLUDED {

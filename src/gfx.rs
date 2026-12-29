@@ -102,6 +102,7 @@ pub struct Gfx {
     textures: HashMap<String, Srv>,
     drawn: HashMap<String, Image>,
     limbs: Vec<Buf>, // six limbs, inner and outer, wide then slim
+    cape: Buf,
     block: Buf,
     card: Buf,
     clouds: Option<Buf>,
@@ -113,12 +114,12 @@ fn made<T>(o: Option<T>) -> Result<T> {
 }
 
 impl Gfx {
-    pub fn new(hwnd: HWND, dir: &Path) -> Result<Gfx> {
+    pub fn new(hwnd: HWND, dir: &Path, hardware_gpu: bool) -> Result<Gfx> {
         unsafe {
             let (mut dev, mut ctx) = (None, None);
             let make = |kind, dev: &mut _, ctx: &mut _| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, None, D3D11_SDK_VERSION, Some(dev), None, Some(ctx));
             // Without a usable graphics driver, Windows' own software renderer still shows the launcher.
-            if make(D3D_DRIVER_TYPE_HARDWARE, &mut dev, &mut ctx).is_err() {
+            if !hardware_gpu || make(D3D_DRIVER_TYPE_HARDWARE, &mut dev, &mut ctx).is_err() {
                 make(D3D_DRIVER_TYPE_WARP, &mut dev, &mut ctx)?;
             }
             let (dev, ctx): (ID3D11Device, ID3D11DeviceContext) = (made(dev)?, made(ctx)?);
@@ -213,6 +214,7 @@ impl Gfx {
                 blend: [blend(true, D3D11_BLEND_ONE, D3D11_BLEND_ZERO)?, blend(false, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA)?, blend(false, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_COLOR)?],
                 samplers: [sampler(D3D11_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR, D3D11_COMPARISON_NEVER, -0.4)?, sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_COMPARISON_NEVER, 0.0)?, sampler(D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D11_COMPARISON_LESS_EQUAL, 0.0)?],
                 shadow, tile_tex, tile_srv, targets: None, tiles, uploaded: 0, isles: HashMap::new(), textures: HashMap::new(), drawn: HashMap::new(), limbs,
+                cape: made(upload(&dev, &Mesh::cape())?)?,
                 block: made(upload(&dev, &Mesh::block(obsidian))?)?,
                 card: made(upload(&dev, &Mesh::card([0, 0, 1, 1]))?)?,
                 clouds: None, dir: dir.into(), dev, ctx, swap,
@@ -243,6 +245,9 @@ impl Gfx {
         }
     }
 
+    pub fn has_drawn(&self, name: &str) -> bool {
+        self.drawn.contains_key(name)
+    }
     /// A picture that lives only here, such as the skin being painted.
     pub fn put_image(&mut self, name: &str, i: &Image) {
         self.textures.remove(name);
@@ -349,7 +354,7 @@ impl Gfx {
         }
     }
 
-    pub fn render(&mut self, s: &Scene, skin: &str, size: (u32, u32), to: &ID3D11Texture2D) -> Result<()> {
+    pub fn render(&mut self, s: &Scene, skin: &str, cape: Option<&str>, size: (u32, u32), to: &ID3D11Texture2D) -> Result<()> {
         self.fit(size)?;
         self.isle(&s.biome)?;
         if let Some(o) = &s.old {
@@ -360,6 +365,7 @@ impl Gfx {
             self.clouds = upload(&self.dev, &Mesh::clouds(|x, z| map.as_ref().is_some_and(|m| m.px[((z as u32 % m.h * m.w + x as u32 % m.w) * 4 + 3) as usize] > 10)))?;
         }
         let skin = self.texture(skin);
+        let cape_srv = cape.filter(|c| self.drawn.contains_key(*c)).map(|c| self.texture(c));
         let [still, flow, portal, flint] = ["block/water_still", "block/water_flow", "block/nether_portal", "item/flint_and_steel"].map(|n| self.texture(n));
         let (day, dusk, night) = (s.day(), s.dusk(), s.day() < 0.5);
         let celestial = self.texture(if night { "environment/celestial/moon/full_moon" } else { "environment/celestial/sun" });
@@ -401,6 +407,7 @@ impl Gfx {
         self.put(&self.frame, &f);
         const TILE: [f32; 4] = [1.0 / 16.0, 1.0 / 16.0, 0.0, 0.0];
         const SKIN: [f32; 4] = [1.0 / 64.0, 1.0 / 64.0, 0.0, 0.0];
+        const CAPE: [f32; 4] = [1.0 / 64.0, 1.0 / 32.0, 0.0, 0.0];
         let one = shift([0.0; 3]);
         let plain = Obj { world: one, tint: [1.0; 4], ring: [0.0; 4], uv: TILE };
         // A black, empty shape cannot be told apart from a hole, so faded-out layers are skipped, not drawn.
@@ -441,6 +448,9 @@ impl Gfx {
             if s.player_visible {
                 for i in 0..6 {
                     self.draw(&self.limbs[limbs + i], &Obj { world: s.limbs[i], ..plain });
+                }
+                if cape_srv.is_some() {
+                    self.draw(&self.cape, &Obj { world: s.cape, ..plain });
                 }
             }
 
@@ -484,6 +494,10 @@ impl Gfx {
                 self.bind(1, skin);
                 for i in 0..12 {
                     self.draw(&self.limbs[limbs + i], &Obj { world: s.limbs[i % 6], uv: SKIN, ..plain });
+                }
+                if let Some(cape_srv) = cape_srv {
+                    self.bind(1, cape_srv);
+                    self.draw(&self.cape, &Obj { world: s.cape, uv: CAPE, ..plain });
                 }
                 if let Some(m) = s.tool {
                     self.bind(1, flint);

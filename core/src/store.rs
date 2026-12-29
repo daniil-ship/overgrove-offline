@@ -18,10 +18,11 @@ pub enum Loader {
     Quilt,
     Forge,
     NeoForge,
+    Horizon,
 }
 
 impl Loader {
-    pub const ALL: [Loader; 5] = [Loader::Vanilla, Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge];
+    pub const ALL: [Loader; 6] = [Loader::Vanilla, Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge, Loader::Horizon];
 
     /// The name used in download APIs; empty for vanilla.
     pub fn slug(self) -> &'static str {
@@ -31,6 +32,7 @@ impl Loader {
             Loader::Quilt => "quilt",
             Loader::Forge => "forge",
             Loader::NeoForge => "neoforge",
+            Loader::Horizon => "horizon",
         }
     }
 
@@ -41,6 +43,7 @@ impl Loader {
             Loader::Quilt => "Quilt",
             Loader::Forge => "Forge",
             Loader::NeoForge => "NeoForge",
+            Loader::Horizon => "Horizon",
         }
     }
 }
@@ -112,6 +115,7 @@ pub struct Settings {
     pub after_launch: String,
     pub discord_username: bool,
     pub discord_standby: bool,
+    pub gpu_acceleration: bool,
 }
 
 impl Default for Settings {
@@ -135,6 +139,7 @@ impl Default for Settings {
             after_launch: "keep".into(),
             discord_username: true,
             discord_standby: true,
+            gpu_acceleration: true,
         }
     }
 }

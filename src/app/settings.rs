@@ -24,7 +24,7 @@ impl App {
     pub(super) fn microsoft(&self) -> Option<String> {
         self.accounts.current().filter(|a| a.kind == AccountKind::Microsoft).map(|a| a.id.clone())
     }
-    fn sign_in(&mut self) {
+    pub(super) fn sign_in(&mut self) {
         self.signin = Some(SignIn::start(&self.store.root, config::MICROSOFT_APP));
     }
     /// Called each tick: opens the browser once, and notices when sign-in is over.
@@ -205,6 +205,7 @@ impl App {
         let s = self.store.settings.clone();
         for (key, words, more, on) in [
             ("motion", "Motion", if s.motion { "The world moves" } else { "Everything holds still" }, s.motion),
+            ("gpu accel", "GPU acceleration", if s.gpu_acceleration { "Hardware D3D11 rendering" } else { "Software WARP rendering" }, s.gpu_acceleration),
             ("recent worlds", "Show recent worlds on Home", "Quick-play cards for your latest worlds", s.show_recent_worlds),
             ("compact instances", "Compact instance list", "Fit more instances on screen at once", s.compact_instances),
         ] {
@@ -212,6 +213,7 @@ impl App {
                 let s = &mut self.store.settings;
                 match key {
                     "motion" => s.motion = !on,
+                    "gpu accel" => s.gpu_acceleration = !on,
                     "recent worlds" => s.show_recent_worlds = !on,
                     _ => s.compact_instances = !on,
                 }

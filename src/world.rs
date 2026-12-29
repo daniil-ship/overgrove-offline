@@ -152,6 +152,27 @@ impl Mesh {
         }
         m
     }
+    /// A cape in skin pixels, hanging from the top of the player's back.
+    pub fn cape() -> Mesh {
+        let areas: [[u8; 4]; 6] = [
+            [1, 0, 10, 1],
+            [11, 0, 10, 1],
+            [12, 1, 10, 16],
+            [1, 1, 10, 16],
+            [11, 1, 1, 16],
+            [0, 1, 1, 16],
+        ];
+        let half = [5.0f32, 8.0, 0.5];
+        let mut m = Mesh::default();
+        for (i, f) in FACES.iter().enumerate() {
+            let p = f.1.map(|c| {
+                let q = [0, 1, 2].map(|k| (c[k] * 2 - 1) as f32 * half[k]);
+                [q[0], q[1] - 8.0, q[2]]
+            });
+            m.quad(p, i, 0, areas[i], FULL, [1.0; 2]);
+        }
+        m
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

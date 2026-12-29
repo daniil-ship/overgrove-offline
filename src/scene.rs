@@ -108,6 +108,7 @@ pub struct Scene {
     pose_for: f32,
     act_for: f32,
     joints: [f32; 12],
+    cape_angle: f32,
     fresh: bool,
     // What the renderer reads.
     pub now_ring: [f32; 2],
@@ -115,6 +116,7 @@ pub struct Scene {
     pub eye: V3,
     pub eye_turn: [f32; 2],
     pub limbs: [M4; 6],
+    pub cape: M4,
     pub tool: Option<M4>,
     pub player_visible: bool,
     pub built: f32,
@@ -130,8 +132,8 @@ impl Scene {
         let i = shift([0.0; 3]);
         Scene {
             page: Page::Home, act: Act::Idle, progress: 0.0, motion, hour: 12.0, pointer: [0.0; 2], turn: 0.0, size: [1280.0, 800.0], clock: 0.0,
-            biome: biome.into(), biome_style: biome.into(), slim: false, hold: false, preview_pose: PreviewPose::Idle, preview_paused: false, preview_clock: 0.4, island_edit: false, orbit_yaw: -35.0, orbit_pitch: 28.0, orbit_dist: 48.0, orbit_target: [0.5, 0.5, 0.0], old: None, wave: 1e3, s: Springs::default(), pose: Pose::Idle, pose_for: 0.0, act_for: 0.0, joints: [0.0; 12], fresh: true,
-            now_ring: [0.0, -10.0], old_ring: [0.0, 1e3], eye: [0.0; 3], eye_turn: [0.0; 2], limbs: [i; 6], tool: None, player_visible: true, built: 0.0, lit: 0.0, glow: 0.0, fill: 0.0, painted: 0.0,
+            biome: biome.into(), biome_style: biome.into(), slim: false, hold: false, preview_pose: PreviewPose::Idle, preview_paused: false, preview_clock: 0.4, island_edit: false, orbit_yaw: -35.0, orbit_pitch: 28.0, orbit_dist: 48.0, orbit_target: [0.5, 0.5, 0.0], old: None, wave: 1e3, s: Springs::default(), pose: Pose::Idle, pose_for: 0.0, act_for: 0.0, joints: [0.0; 12], cape_angle: 9.0, fresh: true,
+            now_ring: [0.0, -10.0], old_ring: [0.0, 1e3], eye: [0.0; 3], eye_turn: [0.0; 2], limbs: [i; 6], cape: i, tool: None, player_visible: true, built: 0.0, lit: 0.0, glow: 0.0, fill: 0.0, painted: 0.0,
         }
     }
 
@@ -384,6 +386,14 @@ impl Scene {
             px * turn(-j[7], 0.0, -1.2) * at(-2.0, 12.0) * root,
             px * turn(-j[8], 0.0, 1.2) * at(2.0, 12.0) * root,
         ];
+        let cape_target = match pose {
+            Pose::Idle | Pose::Show | Pose::Wave => 9.0 + breathe * 2.0,
+            Pose::Walk => 22.0 + (t * 9.2).sin().abs() * 8.0,
+            Pose::Run => 38.0 + (t * 14.5).sin().abs() * 10.0,
+            _ => 12.0,
+        };
+        self.cape_angle += (cape_target - self.cape_angle) * k;
+        self.cape = px * turn(self.cape_angle, 0.0, 0.0) * shift([0.0, 11.5 * PX, -2.8 * PX]) * torso;
         self.tool = (self.act == Act::Light).then(|| scale(0.55, 0.55, 0.55) * turn(0.0, 90.0, 40.0) * shift([0.0, -10.0 * PX, 5.0 * PX]) * arm_r);
         self.player_visible = self.act != Act::Inside && !(self.act == Act::Enter && s.pz.x < -2.45);
     }

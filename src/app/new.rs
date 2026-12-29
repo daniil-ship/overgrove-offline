@@ -21,23 +21,39 @@ impl App {
             self.open(Sheet::Import);
         }
         let mut bx = x - 2.0;
+        let mut by = y + 58.0;
         for l in Loader::ALL {
             let n = if l == Loader::Vanilla { "No mods" } else { l.label() };
-            let bw = u.measure(n, 15.0, true) + 28.0;
-            if self.choice(u, n, r(bx, y + 58.0, bw, 40.0), self.loader == l) {
+            let bw = u.measure(n, 15.0, true) + 24.0;
+            if bx + bw > x + iw + 2.0 {
+                bx = x - 2.0;
+                by += 44.0;
+            }
+            if self.choice(u, n, r(bx, by, bw, 38.0), self.loader == l) {
                 self.loader = l;
             }
             bx += bw + 4.0;
         }
+        let body_y = by + 48.0;
+        if self.loader == Loader::Horizon {
+            let box_r = r(x, body_y + 4.0, iw, 132.0);
+            u.fill(box_r, 16.0, t.sunk);
+            u.text("Horizon (Rust Minecraft 26.4.1)", x + 16.0, body_y + 18.0, iw - 32.0, 16.0, true, t.ink);
+            u.block("Open-source Rust rewrite of Minecraft: Java Edition (LGPL-3.0). Overgrove downloads the official Windows nightly from github.com/horizon-rust/horizon, and Browse automatically switches to the Horizon mod library.", x + 16.0, body_y + 44.0, iw - 32.0, 14.0, false, t.soft);
+            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, "Create Horizon", "", true) {
+                self.create();
+            }
+            return;
+        }
         let kinds: Vec<String> = KINDS.iter().map(|k| k.1.to_string()).collect();
         let half = (iw - 8.0) / 2.0;
-        if let Some(n) = self.dropdown(u, "version kind", r(x, y + 108.0, if self.loader == Loader::Vanilla { iw } else { half }, 42.0), "Kind of version", &kinds, self.fresh.kind) {
+        if let Some(n) = self.dropdown(u, "version kind", r(x, body_y, if self.loader == Loader::Vanilla { iw } else { half }, 42.0), "Kind of version", &kinds, self.fresh.kind) {
             self.fresh.kind = n;
             u.scroll_to("versions", 0.0);
         }
         let mut fits = true;
         if self.loader != Loader::Vanilla {
-            let b = r(x + half + 8.0, y + 108.0, half, 42.0);
+            let b = r(x + half + 8.0, body_y, half, 42.0);
             if let Some(v) = self.version.clone() {
                 let key = (v, self.loader);
                 if self.fresh.of.as_ref() != Some(&key) {
@@ -63,7 +79,7 @@ impl App {
                 }
             }
         }
-        let view = r(x - 6.0, y + 160.0, iw + 12.0, foot - y - 176.0);
+        let view = r(x - 6.0, body_y + 52.0, iw + 12.0, foot - body_y - 68.0);
         match &self.versions {
             None => u.text("Asking Mojang for the list of versions", x, view.y + 8.0, iw, 15.0, false, t.soft),
             Some(Err(e)) => {
@@ -107,10 +123,23 @@ impl App {
         }
     }
     pub(super) fn create(&mut self) {
-        let Some(v) = self.version.clone() else { return };
+        let v = if self.loader == Loader::Horizon {
+            "26.4.1".to_string()
+        } else {
+            let Some(v) = self.version.clone() else { return };
+            v
+        };
         let typed = self.name.text.trim().to_string();
         let biome = self.free_biome();
-        let name = if !typed.is_empty() { typed } else if self.loader == Loader::Vanilla { v.clone() } else { format!("{} {v}", self.loader.label()) };
+        let name = if !typed.is_empty() {
+            typed
+        } else if self.loader == Loader::Horizon {
+            "Horizon".into()
+        } else if self.loader == Loader::Vanilla {
+            v.clone()
+        } else {
+            format!("{} {v}", self.loader.label())
+        };
         match self.store.create(&name, &v, self.loader) {
             Ok(mut i) => {
                 i.biome = biome;

@@ -34,7 +34,7 @@ pub struct Jobs {
     count: u64,
     pictures: Option<mpsc::Sender<(String, u32)>>,
     asked: HashSet<String>,
-    arrived: HashMap<String, Option<Image>>,
+    pub(super) arrived: HashMap<String, Option<Image>>,
 }
 
 impl App {
@@ -83,7 +83,7 @@ impl App {
         self.jobs.list.iter().any(|j| j.key == key)
     }
 
-    fn ask_picture(&mut self, key: &str, max: u32) {
+    pub(super) fn ask_picture(&mut self, key: &str, max: u32) {
         if key.is_empty() || !self.jobs.asked.insert(key.into()) {
             return;
         }
@@ -96,7 +96,12 @@ impl App {
                 std::thread::spawn(move || {
                     loop {
                         let Ok((k, max)) = ({ rx.lock().unwrap_or_else(|e| e.into_inner()).recv() }) else { return };
-                        let b = if k.starts_with("https://") { net::bytes(&k, 12 << 20).ok() } else { std::fs::read(&k).ok() };
+                        let b = if k.starts_with("https://") || k.starts_with("http://") {
+                            let url = k.strip_prefix("http://textures.minecraft.net/").map(|r| format!("https://textures.minecraft.net/{r}"));
+                            net::bytes(url.as_deref().unwrap_or(&k), 12 << 20).ok()
+                        } else {
+                            std::fs::read(&k).ok()
+                        };
                         let i = b.and_then(|b| net::picture(&b, max));
                         if tx.send(News::Do(Box::new(move |a| { a.jobs.arrived.insert(k, i); }))).is_err() {
                             return;

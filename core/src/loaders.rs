@@ -80,6 +80,7 @@ fn entries(root: &Path, loader: Loader, mc: &str) -> Result<Vec<Entry>, String> 
     let entry = |id: &str, full: &str, stable: bool| Entry { version: LoaderVersion { id: id.into(), stable }, full: full.into() };
     let mut list: Vec<Entry> = match loader {
         Loader::Vanilla => Vec::new(),
+        Loader::Horizon => vec![entry("nightly", "nightly", true)],
         Loader::Fabric | Loader::Quilt => {
             let api = if loader == Loader::Fabric { "https://meta.fabricmc.net/v2" } else { "https://meta.quiltmc.org/v3" };
             let path = meta_dir.join(format!("{}-loaders-{mc}.json", loader.slug()));

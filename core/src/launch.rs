@@ -126,8 +126,13 @@ impl Launch {
             let run = || {
                 // Renewing a sign-in may take a moment, so it happens here and not in the window.
                 let who = who()?;
-                let ready = prepare(&s, &root, &instance, memory_mb, &who, join.as_deref())?;
-                dress::put_on(&meta::jar_path(&root, &instance.version), &instance.version, &ready.game_dir, dress.as_ref());
+                let ready = if instance.loader == crate::store::Loader::Horizon {
+                    prepare_horizon(&s, &root, &instance, &who, join.as_deref())?
+                } else {
+                    let r = prepare(&s, &root, &instance, memory_mb, &who, join.as_deref())?;
+                    dress::put_on(&meta::jar_path(&root, &instance.version), &instance.version, &r.game_dir, dress.as_ref());
+                    r
+                };
                 play(&s, ready, &who)
             };
             // A bug must still end the launch rather than leave it spinning.
@@ -168,6 +173,7 @@ impl Launch {
 struct Ready {
     java: PathBuf,
     args: Vec<String>,
+    env: Vec<(String, String)>,
     game_dir: PathBuf,
     log: PathBuf,
 }
@@ -381,6 +387,147 @@ pub(crate) fn asset_list(root: &Path, version: &Version, mc: &str) -> Result<Ass
     Ok(AssetList { id: index.id.clone(), path, jobs, named, in_game: assets.map_to_resources })
 }
 
+fn find_horizon_exe(dir: &Path) -> Option<PathBuf> {
+    let direct = dir.join("horizon.exe");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let client = dir.join("horizon-client.exe");
+    if client.is_file() {
+        return Some(client);
+    }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = entry.path();
+        if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            return Some(p);
+        }
+        if p.is_dir() {
+            if let Some(found) = find_horizon_exe(&p) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn latest_cached_horizon(base: &Path) -> Option<PathBuf> {
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    dirs.into_iter().find_map(|(_, d)| find_horizon_exe(&d))
+}
+
+fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, join: Option<&str>) -> Result<Ready, String> {
+    check_id(&instance.id)?;
+    s.note("Checking Horizon client")?;
+    let horizon_base = root.join("horizon");
+    fs::create_dir_all(&horizon_base).map_err(|e| format!("Couldn't create Horizon folder: {e}"))?;
+
+    #[derive(Deserialize)]
+    struct GhAsset {
+        name: String,
+        browser_download_url: String,
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        updated_at: String,
+    }
+    #[derive(Deserialize)]
+    struct GhRelease {
+        #[serde(default)]
+        assets: Vec<GhAsset>,
+    }
+
+    let exe = match net::text("https://api.github.com/repos/horizon-rust/horizon/releases/tags/nightly")
+        .and_then(|body| serde_json::from_str::<GhRelease>(&body).map_err(|e| e.to_string()))
+    {
+        Ok(rel) => {
+            let asset = rel
+                .assets
+                .into_iter()
+                .find(|a| a.name.eq_ignore_ascii_case("horizon-windows-x64.zip"))
+                .ok_or("Horizon release has no Windows x64 download.")?;
+            let tag_key: String = asset
+                .updated_at
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let tag_dir = horizon_base.join(if tag_key.is_empty() { "nightly".into() } else { tag_key });
+            if let Some(found) = find_horizon_exe(&tag_dir) {
+                found
+            } else {
+                let zip_path = tag_dir.join("horizon-windows-x64.zip");
+                let job = net::Job { url: asset.browser_download_url, path: zip_path.clone(), sha1: None, size: asset.size };
+                let got = AtomicU64::new(0);
+                net::download_all(&[job], &s.cancel, &|add| {
+                    let add = add.max(0) as u64;
+                    let cur = got.fetch_add(add, Relaxed) + add;
+                    let frac = if asset.size > 0 { (cur as f32 / asset.size as f32) * 0.85 } else { 0.4 };
+                    s.set(Phase::Preparing, "Downloading Horizon (Rust Minecraft)", frac);
+                })?;
+                s.set(Phase::Preparing, "Extracting Horizon", 0.88);
+                let mut z = zip::ZipArchive::new(fs::File::open(&zip_path).map_err(|e| format!("Couldn't open Horizon zip: {e}"))?)
+                    .map_err(|e| format!("Couldn't read Horizon zip: {e}"))?;
+                for idx in 0..z.len() {
+                    s.check()?;
+                    let mut entry = z.by_index(idx).map_err(|e| format!("Couldn't read Horizon archive: {e}"))?;
+                    let Some(rel_path) = entry.enclosed_name() else { continue };
+                    let dest = tag_dir.join(rel_path);
+                    if entry.is_dir() {
+                        fs::create_dir_all(&dest).map_err(|e| format!("Couldn't create folder: {e}"))?;
+                    } else {
+                        if let Some(p) = dest.parent() {
+                            fs::create_dir_all(p).map_err(|e| format!("Couldn't create folder: {e}"))?;
+                        }
+                        std::io::copy(&mut entry, &mut fs::File::create(&dest).map_err(|e| format!("Couldn't extract Horizon: {e}"))?)
+                            .map_err(|e| format!("Couldn't extract Horizon: {e}"))?;
+                    }
+                }
+                let _ = fs::remove_file(&zip_path);
+                find_horizon_exe(&tag_dir).ok_or("Horizon archive did not contain horizon.exe.")?
+            }
+        }
+        Err(err) => latest_cached_horizon(&horizon_base).ok_or_else(|| format!("Couldn't download Horizon: {err}"))?,
+    };
+
+    let game_dir = store::game_dir(root, &instance.id);
+    fs::create_dir_all(&game_dir).map_err(|e| format!("Couldn't create instance folder: {e}"))?;
+    let mut args = Vec::new();
+    if let Player::Account { name, uuid, token, .. } = who {
+        let session_path = game_dir.join("overgrove-session.json");
+        let session_json = serde_json::json!({
+            "username": name,
+            "uuid": uuid,
+            "access_token": token,
+        });
+        fs::write(&session_path, serde_json::to_vec(&session_json).unwrap_or_default())
+            .map_err(|e| format!("Couldn't write Horizon session: {e}"))?;
+        args.push("--session-file".into());
+        args.push(session_path.to_string_lossy().into_owned());
+    }
+    if let Some(j) = join.map(str::trim).filter(|j| !j.is_empty()) {
+        if let Some(world) = j.strip_prefix("world:").map(str::trim).filter(|w| !w.is_empty()) {
+            args.push("--world".into());
+            args.push(world.into());
+        } else {
+            args.push("--server".into());
+            args.push(j.into());
+        }
+    }
+    Ok(Ready {
+        java: exe,
+        args,
+        env: vec![("HORIZON_HOME".into(), game_dir.to_string_lossy().into_owned())],
+        game_dir,
+        log: store::log_path(root, &instance.id),
+    })
+}
+
 /// Downloads whatever is missing and builds the command line.
 fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &Player, join: Option<&str>) -> Result<Ready, String> {
     s.note("Checking game files")?;
@@ -556,7 +703,7 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
         args.extend(["--server".into(), host.into(), "--port".into(), port.unwrap_or(25565).to_string()]);
     }
 
-    Ok(Ready { java: custom.unwrap_or(mojang_java), args, game_dir, log: store::log_path(root, &instance.id) })
+    Ok(Ready { java: custom.unwrap_or(mojang_java), args, env: Vec::new(), game_dir, log: store::log_path(root, &instance.id) })
 }
 
 /// The visible top-level window belonging to a process.
@@ -680,6 +827,7 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
     let (output, input) = std::io::pipe().map_err(log_fail)?;
     let mut child = Command::new(&ready.java)
         .args(&ready.args)
+        .envs(ready.env)
         .current_dir(&ready.game_dir)
         .stdin(Stdio::null())
         .stdout(input.try_clone().map_err(log_fail)?)
