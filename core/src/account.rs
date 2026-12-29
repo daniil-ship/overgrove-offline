@@ -2,7 +2,11 @@
 //!
 //! The full game is only for people who own it. A Microsoft account counts as owning it when
 //! its token record exists: a file encrypted by Windows for this user (DPAPI), written only
-//! after Mojang's services confirmed ownership. `accounts.json` alone proves nothing.
+//! after Mojang's services confirmed ownership. `accounts.json` alone proves nothing there.
+//!
+//! An offline profile is just a name (and the legacy UUID Java makes from it): it needs no
+//! account at all, and proves nothing either. It plays singleplayer and joins servers that
+//! allow offline profiles; a server in online mode still asks Mojang who you are and says no.
 
 use crate::{
     launch::Player,
@@ -176,13 +180,9 @@ impl Accounts {
         self.list.iter().any(|a| a.kind == AccountKind::Microsoft && read_record(&self.root, &a.id).is_some())
     }
 
-    fn require_owner(&self) -> Result<(), String> {
-        if self.owns_game() { Ok(()) } else { Err("Add a Microsoft account that owns Minecraft first.".into()) }
-    }
-
+    /// An offline profile is only a name anyone can type, so adding one needs no sign-in.
     pub fn add_offline(&mut self, name: &str) -> Result<Account, String> {
         self.reload();
-        self.require_owner()?;
         let name = name.trim();
         if !(3..=16).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err("A player name is 3 to 16 letters, numbers or _.".into());
@@ -203,7 +203,6 @@ impl Accounts {
         let account = self.find(id)?;
         match account.kind {
             AccountKind::Offline => {
-                self.require_owner()?;
                 Ok(Player::Offline { name: account.name.clone(), uuid: account.id.clone(), proof: Proof(()) })
             }
             AccountKind::Microsoft => {
@@ -368,7 +367,7 @@ fn minecraft(access: &str, step: &dyn Fn(&str) -> Result<(), Failure>) -> Result
     let (status, profile) = call(&format!("{SERVICES}/minecraft/profile"), Some(&token), None)?;
     if status == 404 {
         return Err(Failure::NotOwned("This account has no Java Edition profile yet. Pick your player name at minecraft.net, then sign in again.".into()));
-    }
+    } // this
     let (id, name) = profile["id"].as_str().zip(profile["name"].as_str()).ok_or_else(|| odd("Mojang"))?;
     Ok(Minecraft { id: id.into(), name: name.into(), token, expires })
 }
@@ -473,16 +472,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offline_play_needs_a_verified_owner() {
+    fn offline_profiles_need_no_owner_but_microsoft_does() {
         let root = std::env::temp_dir().join(format!("overgrove-accounts-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let id = "0123456789abcdef0123456789abcdef";
-        // Editing accounts.json is not enough.
-        fs::write(root.join("accounts.json"), format!(r#"{{"list":[{{"id":"{id}","name":"Owner","kind":"Microsoft"}},{{"id":"ab","name":"Sneaky","kind":"Offline"}}],"selected":"{id}"}}"#)).unwrap();
+        // Editing accounts.json proves no ownership: a Microsoft player needs the encrypted record.
+        fs::write(root.join("accounts.json"), format!(r#"{{"list":[{{"id":"{id}","name":"Owner","kind":"Microsoft"}}],"selected":"{id}"}}"#)).unwrap();
         let mut a = Accounts::open(&root);
         assert!(!a.owns_game());
-        assert_eq!(a.add_offline("Friend").unwrap_err(), "Add a Microsoft account that owns Minecraft first.");
-        assert!(a.player("ab").is_err() && a.player(id).is_err());
+        assert!(a.player(id).is_err(), "a listed Microsoft account alone is not signed in");
+        // An offline profile is just a name, so it can be added and played with no owner at all.
+        let friend = a.add_offline("Friend").unwrap();
+        assert!(matches!(a.player(&friend.id).unwrap(), Player::Offline { .. }));
         let record = Record { id: id.into(), name: "Owner".into(), client_id: "c".into(), refresh: "REFRESHSECRET".into(), token: "TOKENSECRET".into(), expires: u64::MAX };
         write_record(&root, &record).unwrap();
         let file = fs::read(record_path(&root, id).unwrap()).unwrap();
@@ -490,11 +491,9 @@ mod tests {
         assert!(a.owns_game());
         let player = a.player(id).unwrap();
         assert!(!format!("{player:?}").contains("SECRET"));
-        let friend = a.add_offline("Friend").unwrap();
-        assert!(matches!(a.player(&friend.id).unwrap(), Player::Offline { .. }));
         a.remove(id).unwrap();
         assert!(!record_path(&root, id).unwrap().exists() && !a.owns_game());
-        assert!(a.player(&friend.id).is_err(), "offline play ends with the owner");
+        assert!(matches!(a.player(&friend.id).unwrap(), Player::Offline { .. }), "offline play does not end with the owner");
         assert!(SignIn::start(&root, "").flow.status.lock().is_ok_and(|s| matches!(*s, SignInStatus::Failed(_))));
         let _ = fs::remove_dir_all(&root);
     }
