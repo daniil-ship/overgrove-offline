@@ -18,11 +18,11 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{
     Win32::{
@@ -82,6 +82,7 @@ struct Shared {
     cancel: AtomicBool,
     playing_since: Mutex<Option<Instant>>,
     played: AtomicU64,
+    pid: AtomicU32,
 }
 
 impl Shared {
@@ -119,11 +120,15 @@ impl Launch {
             cancel: AtomicBool::new(false),
             playing_since: Mutex::new(None),
             played: AtomicU64::new(0),
+            pid: AtomicU32::new(0),
         });
         let s = shared.clone();
         let spawned = thread::Builder::new().name("overgrove-launch".into()).spawn(move || {
             let root: PathBuf = std::path::absolute(&root).unwrap_or(root).components().collect();
             let run = || {
+                if instance.auto_backup {
+                    let _ = auto_backup_latest_world(&s, &root, &instance.id);
+                }
                 // Renewing a sign-in may take a moment, so it happens here and not in the window.
                 let who = who()?;
                 let ready = if instance.loader == crate::store::Loader::Horizon {
@@ -168,6 +173,154 @@ impl Launch {
         let since = *lock(&self.shared.playing_since);
         since.map_or_else(|| self.shared.played.load(Relaxed), |t| t.elapsed().as_secs())
     }
+
+    pub fn pid(&self) -> Option<u32> {
+        let p = self.shared.pid.load(Relaxed);
+        (p != 0).then_some(p)
+    }
+
+    pub fn memory_mb(&self) -> Option<u64> {
+        let pid = self.pid()?;
+        process_memory_mb(pid)
+    }
+
+    pub fn cpu_time_ms(&self) -> Option<u64> {
+        let pid = self.pid()?;
+        process_cpu_time_ms(pid)
+    }
+}
+
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+#[repr(C)]
+#[derive(Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+    fn GetProcessTimes(process: *mut std::ffi::c_void, create: *mut FileTime, exit: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+}
+
+fn process_memory_mb(pid: u32) -> Option<u64> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut c = std::mem::zeroed::<ProcessMemoryCounters>();
+        c.cb = size_of::<ProcessMemoryCounters>() as u32;
+        let ok = K32GetProcessMemoryInfo(h, &mut c, c.cb) != 0;
+        CloseHandle(h);
+        ok.then_some((c.working_set_size as u64) >> 20)
+    }
+}
+
+fn process_cpu_time_ms(pid: u32) -> Option<u64> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let (mut cr, mut ex, mut ke, mut us) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        let ok = GetProcessTimes(h, &mut cr, &mut ex, &mut ke, &mut us) != 0;
+        CloseHandle(h);
+        if !ok {
+            return None;
+        }
+        let k = ((ke.high as u64) << 32) | ke.low as u64;
+        let u = ((us.high as u64) << 32) | us.low as u64;
+        Some((k + u) / 10_000)
+    }
+}
+
+fn collect_world_files(root: &Path, at: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(at) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_world_files(root, &p, out);
+        } else if p.is_file() && e.file_name() != "session.lock" {
+            out.push(p.strip_prefix(root).unwrap_or(&p).to_path_buf());
+        }
+    }
+}
+
+fn auto_backup_latest_world(s: &Shared, root: &Path, instance_id: &str) -> Result<(), String> {
+    let saves = store::game_dir(root, instance_id).join("saves");
+    let mut latest: Option<(SystemTime, PathBuf, String)> = None;
+    for e in fs::read_dir(&saves).into_iter().flatten().flatten() {
+        let p = e.path();
+        let dat = p.join("level.dat");
+        if dat.is_file() {
+            if let Ok(m) = dat.metadata().and_then(|m| m.modified()) {
+                if latest.as_ref().is_none_or(|(t, _, _)| m > *t) {
+                    latest = Some((m, p, e.file_name().to_string_lossy().into_owned()));
+                }
+            }
+        }
+    }
+    let Some((_, world_dir, world_name)) = latest else { return Ok(()) };
+    s.set(Phase::Preparing, format!("Backing up {world_name}"), 0.02);
+    let backup_dir = root.join("backups").join(instance_id).join(&world_name);
+    fs::create_dir_all(&backup_dir).map_err(|e| format!("Couldn't create backup folder: {e}"))?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let dest = backup_dir.join(format!("auto-{stamp}.zip"));
+    let part = dest.with_extension("part");
+    let mut list = Vec::new();
+    collect_world_files(&world_dir, &world_dir, &mut list);
+    let res = (|| -> Result<(), String> {
+        let mut z = zip::ZipWriter::new(std::io::BufWriter::new(fs::File::create(&part).map_err(|e| e.to_string())?));
+        let o = zip::write::SimpleFileOptions::default().large_file(true);
+        for f in &list {
+            s.check()?;
+            z.start_file(f.to_string_lossy().replace('\\', "/"), o).map_err(|e| e.to_string())?;
+            let mut from = fs::File::open(world_dir.join(f)).map_err(|e| e.to_string())?;
+            std::io::copy(&mut from, &mut z).map_err(|e| e.to_string())?;
+        }
+        z.finish().map_err(|e| e.to_string())?;
+        fs::rename(&part, &dest).map_err(|e| e.to_string())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&part);
+        return res;
+    }
+    let mut autos: Vec<(SystemTime, PathBuf)> = fs::read_dir(&backup_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("auto-") && name.ends_with(".zip") {
+                let m = e.metadata().ok()?.modified().ok()?;
+                Some((m, e.path()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    autos.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old) in autos.into_iter().skip(3) {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
 }
 
 struct Ready {
@@ -971,6 +1124,7 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Couldn't start Java: {e}. Check that antivirus isn't blocking it."))?;
+    s.pid.store(child.id(), Relaxed);
     s.set(Phase::Starting, "Starting Minecraft", 0.9);
     let secret = match who {
         Player::Account { token, .. } => Some(token.clone()),
@@ -1020,6 +1174,7 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
         let mut since = lock(&s.playing_since);
         s.played.store(since.take().map_or(0, |t| t.elapsed().as_secs()), Relaxed);
     }
+    s.pid.store(0, Relaxed);
     // Let the last lines reach the log. Not forever: something the game started may hold the pipe.
     let _ = copied.recv_timeout(Duration::from_secs(2));
     let status = status.map_err(|e| format!("Lost track of the game: {e}"))?;

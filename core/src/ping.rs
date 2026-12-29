@@ -7,10 +7,17 @@ use std::{
 };
 use windows::{Win32::NetworkManagement::Dns::*, core::HSTRING};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ping {
     Checking,
-    Online { players: u32, max: u32 },
+    Online {
+        players: u32,
+        max: u32,
+        latency_ms: u32,
+        version: String,
+        motd: String,
+        favicon: Option<String>,
+    },
     Offline,
 }
 
@@ -78,8 +85,51 @@ fn read_varint(r: &mut impl Read) -> Option<u32> {
     None
 }
 
+fn strip_formatting(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+        } else if c == '\n' || c == '\r' {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn extract_motd(v: &serde_json::Value) -> String {
+    fn collect(v: &serde_json::Value, out: &mut String) {
+        match v {
+            serde_json::Value::String(s) => out.push_str(s),
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    collect(item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                if let Some(t) = map.get("text").and_then(|t| t.as_str()) {
+                    out.push_str(t);
+                }
+                if let Some(extra) = map.get("extra") {
+                    collect(extra, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut raw = String::new();
+    collect(v, &mut raw);
+    strip_formatting(&raw)
+}
+
 fn query(address: &str) -> Option<Ping> {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(4);
     let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
     let (host, port) = parse_address(address)?;
     let (target, port) = match port {
@@ -118,8 +168,16 @@ fn query(address: &str) -> Option<Ping> {
     let mut json = vec![0; len as usize];
     timed.read_exact(&mut json).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&json).ok()?;
+    let latency_ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
     let n = |k: &str| v["players"][k].as_u64().unwrap_or(0).min(u32::MAX.into()) as u32;
-    Some(Ping::Online { players: n("online"), max: n("max") })
+    let version = strip_formatting(v["version"]["name"].as_str().unwrap_or(""));
+    let motd = extract_motd(&v["description"]);
+    let favicon = v["favicon"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("data:image/png;base64,").or_else(|| s.split_once("base64,").map(|(_, b)| b)))
+        .map(|s| s.chars().filter(|c| !c.is_whitespace()).collect::<String>())
+        .filter(|s| !s.is_empty());
+    Some(Ping::Online { players: n("online"), max: n("max"), latency_ms, version, motd, favicon })
 }
 
 /// Keeps a trickling server from holding the ping past its deadline.
@@ -165,5 +223,14 @@ mod tests {
         varint(&mut out, u32::MAX);
         assert_eq!(out, [255, 255, 255, 255, 15]);
         assert_eq!(read_varint(&mut &out[..]), Some(u32::MAX));
+    }
+
+    #[test]
+    fn motd_extraction_strips_codes() {
+        let v = serde_json::json!({
+            "text": "§aWelcome ",
+            "extra": [{"text": "§lPlayers!\nLine 2"}]
+        });
+        assert_eq!(extract_motd(&v), "Welcome Players! Line 2");
     }
 }

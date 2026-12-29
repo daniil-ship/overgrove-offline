@@ -25,5 +25,5 @@ pub use meta::{VersionInfo, client_jar, versions};
 pub use ping::{Ping, ping};
 pub use repair::{Repair, repair};
 pub use skins::{Cape, capes, set_cape, set_skin};
-pub use store::{Instance, Loader, Server, SessionRecord, Settings, Store};
+pub use store::{Instance, Loader, Server, SessionRecord, Settings, Store, VisualProfile};
 pub use transfer::{Export, Found, Progress, duplicate, export, find_profiles, import_file, import_found};

@@ -378,6 +378,9 @@ impl Ui {
     pub fn line(&self, a: Rect, radius: f32, c: Rgba) {
         unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: radius, radiusY: radius }, self.paint(c), 2.0, None) }
     }
+    pub fn segment(&self, a: [f32; 2], b: [f32; 2], width: f32, c: Rgba) {
+        unsafe { self.ctx.DrawLine(Vector2 { X: a[0], Y: a[1] }, Vector2 { X: b[0], Y: b[1] }, self.paint(c), width, None) }
+    }
     pub fn clip_to(&mut self, a: Option<Rect>) {
         unsafe {
             if self.clip.is_some() {

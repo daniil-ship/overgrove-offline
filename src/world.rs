@@ -212,6 +212,9 @@ enum Kind {
     Lantern,
     Post,
     Cactus,
+    Campfire,
+    Chest,
+    Pot,
 }
 struct Block {
     kind: Kind,
@@ -687,6 +690,10 @@ fn palette_block(w: &mut World, block: &str) -> u8 {
         "barrel" => w.id("barrel_side", Cube, "barrel_top", "barrel_bottom"),
         "jukebox" => w.id("jukebox_side", Cube, "jukebox_top", "jukebox_side"),
         "sculk_catalyst" => w.id("sculk_catalyst_side", Cube, "sculk_catalyst_top", "sculk_catalyst_bottom"),
+        "campfire" => w.id("campfire_log_lit", Campfire, "campfire_fire", "oak_log"),
+        "soul_campfire" => w.id("soul_campfire_log_lit", Campfire, "soul_campfire_fire", "oak_log"),
+        "chest" => w.id("oak_planks", Chest, "oak_planks", "oak_planks"),
+        "flower_pot" => w.id("flower_pot", Pot, "dirt", "flower_pot"),
         "bamboo_block" => w.id("bamboo_block", Cube, "bamboo_block_top", "bamboo_block_top"),
         "stripped_bamboo_block" => w.id("stripped_bamboo_block", Cube, "stripped_bamboo_block_top", "stripped_bamboo_block_top"),
         "lantern" => w.id("lantern", Lantern, "", ""),
@@ -953,6 +960,25 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles
                         m.cuboid(o, [6.0, 7.0, 6.0], [10.0, 9.0, 10.0], tile(id, 2), [1, 0, 4, 2], [1, 10, 4, 4]);
                     }
                     Kind::Post => m.cuboid(o, [6.0, 0.0, 6.0], [10.0, 16.0, 10.0], tile(id, 0), [6, 0, 4, 16], [6, 6, 4, 4]),
+                    Kind::Campfire => {
+                        m.cuboid(o, [1.0, 0.0, 1.0], [15.0, 4.0, 5.0], tile(id, 2), [0, 0, 14, 4], [0, 0, 14, 4]);
+                        m.cuboid(o, [1.0, 0.0, 11.0], [15.0, 4.0, 15.0], tile(id, 2), [0, 0, 14, 4], [0, 0, 14, 4]);
+                        m.cuboid(o, [1.0, 3.0, 1.0], [5.0, 7.0, 15.0], tile(id, 2), [0, 0, 4, 4], [0, 0, 4, 14]);
+                        m.cuboid(o, [11.0, 3.0, 1.0], [15.0, 7.0, 15.0], tile(id, 2), [0, 0, 4, 4], [0, 0, 4, 14]);
+                        let c = add(o, [0.5, 0.25, 0.5]);
+                        for s in [1.0, -1.0] {
+                            let (d, e) = ([0.38, 0.0, 0.38 * s], [-0.38, 0.0, -0.38 * s]);
+                            let up = [0.0, 0.85, 0.0];
+                            m.quad([add(c, e), add(c, d), add(add(c, d), up), add(add(c, e), up)], 0, tile(id, 0), ALL, FULL, [1.0; 2]);
+                        }
+                    }
+                    Kind::Chest => {
+                        m.cuboid(o, [1.0, 0.0, 1.0], [15.0, 14.0, 15.0], tile(id, 0), [1, 1, 14, 14], [1, 1, 14, 14]);
+                        m.cuboid(o, [7.0, 7.0, 15.0], [9.0, 11.0, 16.0], tile(id, 0), [7, 5, 2, 4], [7, 5, 2, 1]);
+                    }
+                    Kind::Pot => {
+                        m.cuboid(o, [5.0, 0.0, 5.0], [11.0, 6.0, 11.0], tile(id, 2), [5, 10, 6, 6], [5, 5, 6, 6]);
+                    }
                     Kind::Cube | Kind::Leaves | Kind::Cactus => {
                         for (fi, f) in FACES.iter().enumerate() {
                             let n = [x + f.0[0], y + f.0[1], z + f.0[2]];
@@ -1005,6 +1031,33 @@ pub fn water_colour(biome: &str) -> [f32; 3] {
     }
 }
 
+pub fn encode_share_code(file: &IslandFile) -> Result<String, String> {
+    let json = serde_json::to_vec(file).map_err(|e| format!("Could not encode island: {e}"))?;
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::from("OG1:");
+    for chunk in json.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[(n & 63) as usize] as char);
+        }
+    }
+    Ok(out)
+}
+
+pub fn decode_share_code(code: &str) -> Result<IslandFile, String> {
+    let body = code.trim().strip_prefix("OG1:").ok_or("Clipboard doesn't contain an Overgrove island code (OG1:...).")?;
+    let bytes = crate::net::base64(body);
+    serde_json::from_slice::<IslandFile>(&bytes).map_err(|_| "That island share code is invalid or corrupted.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1034,5 +1087,12 @@ mod tests {
         let cleared = clear_above_ground_edits("forest");
         assert!(!cleared.is_empty());
         assert!(cleared.iter().all(|e| e.y >= 1 && e.block.is_empty()));
+
+        let code = encode_share_code(&f).unwrap();
+        assert!(code.starts_with("OG1:"));
+        let decoded = decode_share_code(&code).unwrap();
+        assert_eq!(decoded.biome, f.biome);
+        assert_eq!(decoded.spawn, f.spawn);
+        assert_eq!(decoded.edits, f.edits);
     }
 }

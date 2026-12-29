@@ -35,6 +35,7 @@ pub enum Category {
     Color,
     Plants,
     Ore,
+    Props,
 }
 
 #[derive(Clone)]
@@ -140,7 +141,7 @@ fn skip_texture(name: &str) -> bool {
 }
 
 fn scan_materials(tex_dir: &Path) -> Vec<Material> {
-    let curated: [(&str, &str, &str, Category); 42] = [
+    let curated: [(&str, &str, &str, Category); 50] = [
         ("grass_block", "Grass Block", "grass_block_top@79c05a", Category::Natural),
         ("dirt", "Dirt", "dirt", Category::Natural),
         ("coarse_dirt", "Coarse Dirt", "coarse_dirt", Category::Natural),
@@ -177,10 +178,18 @@ fn scan_materials(tex_dir: &Path) -> Vec<Material> {
         ("cherry_planks", "Cherry Planks", "cherry_planks", Category::Wood),
         ("cherry_leaves", "Cherry Leaves", "cherry_leaves", Category::Plants),
         ("bamboo_block", "Bamboo Block", "bamboo_block", Category::Wood),
-        ("bookshelf", "Bookshelf", "bookshelf", Category::Wood),
-        ("crafting_table", "Crafting Table", "crafting_table_top", Category::Wood),
-        ("lantern", "Lantern", "lantern", Category::Natural),
-        ("soul_lantern", "Soul Lantern", "soul_lantern", Category::Natural),
+        ("bookshelf", "Bookshelf", "bookshelf", Category::Props),
+        ("crafting_table", "Crafting Table", "crafting_table_top", Category::Props),
+        ("lantern", "Lantern", "lantern", Category::Props),
+        ("soul_lantern", "Soul Lantern", "soul_lantern", Category::Props),
+        ("campfire", "Campfire", "campfire_fire", Category::Props),
+        ("soul_campfire", "Soul Campfire", "soul_campfire_fire", Category::Props),
+        ("chest", "Chest", "oak_planks", Category::Props),
+        ("flower_pot", "Flower Pot", "flower_pot", Category::Props),
+        ("torch", "Torch", "torch", Category::Props),
+        ("soul_torch", "Soul Torch", "soul_torch", Category::Props),
+        ("barrel", "Barrel", "barrel_top", Category::Props),
+        ("jukebox", "Jukebox", "jukebox_top", Category::Props),
         ("sculk", "Sculk", "sculk", Category::Natural),
         ("sculk_catalyst", "Sculk Catalyst", "sculk_catalyst_top", Category::Natural),
     ];
@@ -515,6 +524,7 @@ impl App {
                     (Category::Color, "Color"),
                     (Category::Plants, "Plants"),
                     (Category::Ore, "Ore"),
+                    (Category::Props, "Props"),
                 ] {
                     let bw = u.measure(label, 12.5, true) + 18.0;
                     if cx + bw > x + iw {
@@ -741,10 +751,67 @@ impl App {
                 if u.button("custom import", r(x + ew + 8.0, y, imw, 38.0), Kind::Quiet, None, "Import Schematic / .json", "", true) {
                     do_import = true;
                 }
+                y += 46.0;
+                let ccw = u.button_width("Copy Code", false, false);
+                if u.button("copy island code", r(x, y, ccw, 36.0), Kind::Quiet, None, "Copy Code", "", true) {
+                    let cur = IslandFile { version: 1, biome: ed.base_biome.clone(), replace: ed.replace, spawn: ed.spawn, edits: ed.edits.clone() };
+                    match crate::world::encode_share_code(&cur) {
+                        Ok(code) => {
+                            let _ = win::copy(&code);
+                            self.say("Island share code copied to clipboard.");
+                        }
+                        Err(e) => self.say(e),
+                    }
+                }
+                let pcw = u.button_width("Paste Code", false, false);
+                if u.button("paste island code", r(x + ccw + 8.0, y, pcw, 36.0), Kind::Quiet, None, "Paste Code", "", true) {
+                    let clip = win::clipboard();
+                    match crate::world::decode_share_code(&clip) {
+                        Ok(file) => {
+                            ed.push_undo();
+                            ed.base_biome = if file.biome.is_empty() { ed.base_biome.clone() } else { file.biome };
+                            ed.replace = file.replace;
+                            ed.spawn = file.spawn;
+                            ed.edits = file.edits;
+                            self.scene.set_spawn(ed.spawn);
+                            do_commit = true;
+                            self.say("Applied island from share code.");
+                        }
+                        Err(e) => self.say(e),
+                    }
+                }
                 y += 50.0;
 
                 u.clip_to(None);
                 u.set_height("island custom", y - cv.y + off);
+            }
+        }
+
+        // Live 3D wireframe ghost preview under the cursor
+        if !u.over && !ed.orbiting {
+            let ndc = [u.mouse[0] / w * 2.0 - 1.0, 1.0 - u.mouse[1] / h * 2.0];
+            let ray = self.scene.ray(ndc);
+            if let Some((hit, adj, _)) = raycast_island_with_block(&ed.base_biome, &ed.edits, ed.replace, self.scene.eye, ray) {
+                let target = match ed.tool {
+                    Tool::Place => adj,
+                    _ => hit,
+                };
+                let color = match ed.tool {
+                    Tool::Erase => t.bad,
+                    Tool::Pick => t.ink,
+                    _ => t.leaf,
+                };
+                let [bx, by, bz] = target.map(|v| v as f32);
+                let corners = [
+                    [bx, by, bz], [bx + 1.0, by, bz], [bx + 1.0, by, bz + 1.0], [bx, by, bz + 1.0],
+                    [bx, by + 1.0, bz], [bx + 1.0, by + 1.0, bz], [bx + 1.0, by + 1.0, bz + 1.0], [bx, by + 1.0, bz + 1.0],
+                ];
+                let pts: Vec<Option<[f32; 2]>> = corners.iter().map(|&c| self.scene.project(c, u.size)).collect();
+                for (a, b) in [(0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7)] {
+                    if let (Some(pa), Some(pb)) = (pts[a], pts[b]) {
+                        u.segment(pa, pb, 2.0, color);
+                    }
+                }
             }
         }
 

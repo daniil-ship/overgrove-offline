@@ -235,6 +235,19 @@ pub fn versions(id: &str, k: Kind, lock: Option<&Lock>) -> Result<Vec<Version>, 
     net::json(&u)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IssueKind {
+    MissingRequired,
+    Incompatible,
+}
+#[derive(Clone, Debug)]
+pub struct ModIssue {
+    pub kind: IssueKind,
+    pub source_title: String,
+    pub target_id: String,
+    pub target_title: String,
+}
+
 /* ---------- what an instance has ---------- */
 /// One line of instances/<id>/content.json.
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -380,6 +393,51 @@ impl Place {
             }
         }
         Ok(items)
+    }
+
+    pub fn check_issues(&self) -> Result<Vec<ModIssue>, String> {
+        #[derive(Deserialize)]
+        struct Named {
+            id: String,
+            title: String,
+        }
+        let items = self.items();
+        let enabled: Vec<&Item> = items.iter().filter(|i| !i.off && !i.version.is_empty()).collect();
+        if enabled.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ver_ids: Vec<&str> = enabled.iter().map(|i| i.version.as_str()).collect();
+        let versions: Vec<Version> = net::json(&format!("{API}/versions?ids={}", net::escape(&json!(ver_ids).to_string())))?;
+        let enabled_projects: std::collections::HashSet<&str> = enabled.iter().filter(|i| !i.project.is_empty()).map(|i| i.project.as_str()).collect();
+
+        let mut raw: Vec<(IssueKind, String, String)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for v in &versions {
+            let src_title = enabled.iter().find(|i| i.version == v.id).map_or_else(|| v.project_id.clone(), |i| i.title.clone());
+            for dep in &v.dependencies {
+                let Some(target) = dep.project_id.as_deref().filter(|id| !id.is_empty()) else { continue };
+                let kind = match dep.dependency_type.as_str() {
+                    "required" if !enabled_projects.contains(target) => IssueKind::MissingRequired,
+                    "incompatible" if enabled_projects.contains(target) => IssueKind::Incompatible,
+                    _ => continue,
+                };
+                if seen.insert((kind as u8, target.to_string())) {
+                    raw.push((kind, src_title.clone(), target.to_string()));
+                }
+            }
+        }
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target_ids: Vec<&str> = raw.iter().map(|(_, _, t)| t.as_str()).collect();
+        let names: Vec<Named> = net::json(&format!("{API}/projects?ids={}", net::escape(&json!(target_ids).to_string()))).unwrap_or_default();
+        Ok(raw
+            .into_iter()
+            .map(|(kind, source_title, target_id)| {
+                let target_title = names.iter().find(|n| n.id == target_id).map_or_else(|| target_id.clone(), |n| n.title.clone());
+                ModIssue { kind, source_title, target_id, target_title }
+            })
+            .collect())
     }
 
     /// Installs a project and everything it needs. Gives back the titles that were added.

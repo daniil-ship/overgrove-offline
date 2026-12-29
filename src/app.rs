@@ -44,6 +44,7 @@ enum Sheet {
     New,
     Settings,
     Accounts,
+    Console(String, String),
     Optimize,
     Report,
     Import,
@@ -141,6 +142,9 @@ pub struct App {
     last_presence: Option<(String, String)>,
     minimized_for_launch: bool,
     launch_started: u64,
+    console_lines: Vec<String>,
+    console_poll: Instant,
+    console_cpu: (u64, Instant, f32),
     last_update_check: Instant,
 }
 
@@ -188,7 +192,7 @@ impl App {
             textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             manage: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, last_update_check: Instant::now(),
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
@@ -975,8 +979,9 @@ impl App {
             let worlds_take = if h < 720.0 { 2 } else { 3 };
             let worlds: Vec<(String, u64)> = if show_worlds { self.recent_worlds.iter().take(worlds_take).cloned().collect() } else { vec![] };
             let rows = servers.len().max(1) as f32;
-            let ph = rows * 54.0 + 16.0;
-            let panel_w = width.min(400.0);
+            let row_h = if servers.is_empty() { 54.0 } else { 64.0 };
+            let ph = rows * row_h + 16.0;
+            let panel_w = width.min(440.0);
             let side_by_side = !worlds.is_empty() && w >= 1020.0;
             let wh = worlds.len() as f32 * 54.0 + 16.0;
             let block_h = if side_by_side { ph.max(wh) } else if !worlds.is_empty() { ph + wh + 14.0 } else { ph };
@@ -984,23 +989,50 @@ impl App {
             let p = r(48.0, y + (block_h - ph), panel_w, ph);
             u.panel(p, 22.0);
             for (n, (i, s)) in servers.iter().enumerate() {
-                let b = r(p.x + 8.0, p.y + 8.0 + n as f32 * 54.0, p.w - 16.0, 54.0);
+                let b = r(p.x + 8.0, p.y + 8.0 + n as f32 * row_h, p.w - 16.0, row_h);
                 let k = id(&s.address) ^ *i as u64;
                 let (hover, _, chosen) = u.hit(k, r(b.x, b.y, b.w - 76.0, b.h));
                 if hover {
                     u.fill(b, 15.0, t.sunk);
                     u.tip(b, "Edit server");
                 }
-                let (state, c) = match self.pings.get(&s.address).copied().unwrap_or(Ping::Checking) {
-                    Ping::Checking => ("Checking".into(), t.soft),
-                    Ping::Online { players, .. } => (format!("{} playing", thousands(players)), t.soft),
-                    Ping::Offline => ("Not answering".into(), t.bad),
+                let ping = self.pings.get(&s.address).cloned().unwrap_or(Ping::Checking);
+                let (head_extra, head_color, state, c, favicon) = match &ping {
+                    Ping::Checking => (String::new(), t.soft, "Checking".into(), t.soft, None),
+                    Ping::Online { players, latency_ms, version, motd, favicon, .. } => {
+                        let mismatch = !version.is_empty() && !version.contains(&inst.version);
+                        let extra = if mismatch {
+                            format!(" · {}ms · {version}", latency_ms)
+                        } else {
+                            format!(" · {}ms", latency_ms)
+                        };
+                        let line2 = if motd.is_empty() {
+                            format!("{} playing", thousands(*players))
+                        } else {
+                            format!("{} playing · {motd}", thousands(*players))
+                        };
+                        (extra, if mismatch { t.bad } else { t.soft }, line2, t.soft, favicon.clone())
+                    }
+                    Ping::Offline => (String::new(), t.bad, "Not answering".into(), t.bad, None),
                 };
-                u.text(&s.name, b.x + 14.0, b.y + 9.0, b.w - 104.0, 15.0, true, t.ink);
-                u.text(&state, b.x + 14.0, b.y + 29.0, b.w - 104.0, 13.0, false, c);
+                let icon_r = r(b.x + 10.0, b.y + 12.0, 40.0, 40.0);
+                if let Some(b64) = favicon {
+                    let icon_key = format!("srv icon {}", s.address);
+                    u.picture(&icon_key, || crate::tex::decode(&crate::net::base64(&b64)), r(0.0, 0.0, 64.0, 64.0), [icon_r.x, icon_r.y], [icon_r.w, 0.0], [0.0, icon_r.h], 0.0);
+                } else {
+                    u.fill(icon_r, 10.0, t.sunk);
+                }
+                let tx = b.x + 60.0;
+                let tw = b.w - 142.0;
+                let nw = u.measure(&s.name, 15.0, true).min(tw);
+                u.text(&s.name, tx, b.y + 11.0, nw + 2.0, 15.0, true, t.ink);
+                if !head_extra.is_empty() && nw + 8.0 < tw {
+                    u.text(&head_extra, tx + nw + 4.0, b.y + 13.0, tw - nw - 6.0, 12.0, false, head_color);
+                }
+                u.text(&state, tx, b.y + 34.0, tw, 13.0, false, c);
                 u.focus_ring(k, b, 15.0);
                 let join = format!("join{i}");
-                let pressed = u.button(&join, r(b.x + b.w - 71.0, b.y + 7.0, 64.0, 40.0), Kind::Quiet, None, "Join", "", self.textures);
+                let pressed = u.button(&join, r(b.x + b.w - 71.0, b.y + 12.0, 64.0, 40.0), Kind::Quiet, None, "Join", "", self.textures);
                 u.named(id(&join), &format!("Join {}", s.name));
                 if pressed {
                     let id = if self.store.instances.iter().any(|i| i.id == s.instance) { s.instance.clone() } else { self.store.settings.selected.clone() };
@@ -1220,6 +1252,7 @@ impl App {
                 return;
             }
             (u.alpha, u.live) = (1.0, true);
+            let mut open_console: Option<(String, String)> = None;
             for (idx, run) in self.background_runs.iter().enumerate() {
                 let label = format!("Playing {}", run.name);
                 let sw = u.button_width("Stop", false, false);
@@ -1227,10 +1260,24 @@ impl App {
                 let pw = lw + sw + 52.0;
                 let p = r(u.size[0] - 28.0 - pw, u.size[1] - 28.0 - 52.0 - idx as f32 * 60.0, pw, 52.0);
                 u.panel(p, 20.0);
+                let pill_key = id(&format!("bg pill {}", run.id));
+                let (hover, _, chosen) = u.hit(pill_key, r(p.x, p.y, p.w - sw - 16.0, p.h));
+                if hover {
+                    u.fill(r(p.x + 4.0, p.y + 4.0, p.w - sw - 20.0, p.h - 8.0), 16.0, t.sunk);
+                    u.tip(p, "Open live console & stats");
+                }
                 u.text(&label, p.x + 18.0, p.y + 18.0, lw + 4.0, 14.0, true, t.ink);
                 if u.button(&format!("stop bg {idx}"), r(p.x + p.w - 12.0 - sw, p.y + 8.0, sw, 36.0), Kind::Quiet, None, "Stop", "", true) {
                     run.launch.cancel();
+                } else if chosen {
+                    open_console = Some((run.id.clone(), run.name.clone()));
                 }
+            }
+            if let Some((cid, cname)) = open_console {
+                self.console_lines.clear();
+                self.console_poll = Instant::now() - std::time::Duration::from_secs(5);
+                self.console_cpu = (0, Instant::now(), 0.0);
+                self.open(Sheet::Console(cid, cname));
             }
             return;
         }
@@ -1331,8 +1378,8 @@ impl App {
         (u.alpha, u.live) = (a, on && self.menu.is_none());
         u.fill(r(0.0, 0.0, w, h), 0.0, [0.03, 0.05, 0.08, 0.38]);
         u.over = true;
-        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
-        let pw = match s { Sheet::New | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report => 540.0, _ => 480.0f32 }.min(w - 40.0);
+        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Console(..) | Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
+        let pw = match s { Sheet::Console(..) => 640.0, Sheet::New | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report => 540.0, _ => 480.0f32 }.min(w - 40.0);
         let p = r((w - pw) / 2.0, (h - ph) / 2.0 + 12.0 * (1.0 - a), pw, ph);
         u.panel(p, 28.0);
         let (x, iw) = (p.x + 24.0, pw - 48.0);
@@ -1340,6 +1387,7 @@ impl App {
             Sheet::New => "New instance",
             Sheet::Settings => "Settings",
             Sheet::Accounts => "Accounts",
+            Sheet::Console(_, name) => name.as_str(),
             Sheet::Optimize => "Optimize",
             Sheet::Report => "Report a bug",
             Sheet::Import => "Bring in an instance",
@@ -1359,6 +1407,71 @@ impl App {
             Sheet::New => self.new_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Settings => self.settings_sheet(u, x, p.y + 72.0, iw, p.y + ph - 20.0),
             Sheet::Accounts => self.accounts_sheet(u, x, p.y + 72.0, iw, p.y + ph - 20.0),
+            Sheet::Console(inst_id, _) => {
+                if self.console_poll.elapsed().as_secs_f32() >= 1.0 {
+                    self.console_poll = Instant::now();
+                    let game_log = self.store.game_dir(&inst_id).join("logs").join("latest.log");
+                    let our_log = self.store.log_path(&inst_id);
+                    let log_path = if game_log.is_file() { game_log } else { our_log };
+                    if let Ok(mut f) = std::fs::File::open(&log_path) {
+                        use std::io::{Read, Seek};
+                        let len = f.metadata().map_or(0, |m| m.len());
+                        let _ = f.seek(std::io::SeekFrom::Start(len.saturating_sub(120 << 10)));
+                        let mut buf = Vec::new();
+                        let _ = f.read_to_end(&mut buf);
+                        self.console_lines = String::from_utf8_lossy(&buf)
+                            .lines()
+                            .map(|l| l.replace('\t', "    ").chars().take(320).collect())
+                            .collect();
+                    }
+                    if let Some(run) = self.background_runs.iter().find(|r| r.id == inst_id) {
+                        if let Some(cpu_ms) = run.launch.cpu_time_ms() {
+                            let elapsed_ms = self.console_cpu.1.elapsed().as_millis() as f32;
+                            if self.console_cpu.0 > 0 && elapsed_ms > 100.0 {
+                                let d_cpu = cpu_ms.saturating_sub(self.console_cpu.0) as f32;
+                                self.console_cpu.2 = (d_cpu / elapsed_ms * 100.0).clamp(0.0, 999.0);
+                            }
+                            self.console_cpu.0 = cpu_ms;
+                            self.console_cpu.1 = Instant::now();
+                        }
+                    }
+                }
+                let run_opt = self.background_runs.iter().find(|r| r.id == inst_id);
+                let is_running = run_opt.is_some();
+                let stats_text = if let Some(run) = run_opt {
+                    let ram = run.launch.memory_mb().map_or_else(|| "--".into(), |m| format!("{m} MB"));
+                    let cpu = format!("{:.0}%", self.console_cpu.2);
+                    let up = run.launch.seconds_played();
+                    format!("RAM: {ram}  ·  CPU: {cpu}  ·  Uptime: {}m {}s", up / 60, up % 60)
+                } else {
+                    "Game closed".into()
+                };
+                let sy = p.y + 70.0;
+                u.fill(r(x, sy, iw, 48.0), 15.0, t.sunk);
+                let sw = u.button_width("Stop", false, false);
+                let cw = u.button_width("Copy", false, false);
+                u.text(&stats_text, x + 14.0, sy + 16.0, iw - sw - cw - 36.0, 13.5, true, t.ink);
+                if u.button("console copy", r(x + iw - sw - cw - 14.0, sy + 7.0, cw, 34.0), Kind::Quiet, None, "Copy", "", !self.console_lines.is_empty()) {
+                    let _ = win::copy(&crate::report::clean(&self.console_lines.join("\r\n")));
+                    self.say("Console log copied.");
+                }
+                if u.button("console stop", r(x + iw - sw - 8.0, sy + 7.0, sw, 34.0), Kind::Quiet, None, "Stop", "", is_running) {
+                    if let Some(run) = self.background_runs.iter().find(|r| r.id == inst_id) {
+                        run.launch.cancel();
+                    }
+                }
+                let log_box = r(x, sy + 58.0, iw, p.y + ph - 24.0 - (sy + 58.0));
+                u.fill(log_box, 15.0, t.sunk);
+                let inner = r(log_box.x + 12.0, log_box.y + 10.0, log_box.w - 20.0, log_box.h - 20.0);
+                const ROW: f32 = 18.0;
+                let off = u.scroll("console lines", inner, self.console_lines.len() as f32 * ROW);
+                u.clip_to(Some(inner));
+                for (n, l) in self.console_lines.iter().enumerate().skip((off / ROW) as usize).take((inner.h / ROW) as usize + 2) {
+                    let bad = l.contains("ERROR") || l.contains("FATAL") || l.contains("Exception");
+                    u.text(l, inner.x, inner.y + n as f32 * ROW - off, inner.w - 8.0, 12.5, false, if bad { t.bad } else { t.ink });
+                }
+                u.clip_to(None);
+            }
             Sheet::Optimize => self.optimize_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Report => self.report_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Import => self.import_sheet(u, x, p.y + 72.0, iw, foot),

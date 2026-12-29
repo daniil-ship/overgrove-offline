@@ -31,6 +31,9 @@ pub struct Manage {
     log: Option<Vec<String>>,
     crashes: Option<Vec<(PathBuf, SystemTime)>>,
     javas: Option<Vec<JavaRuntime>>,
+    issues: Option<Vec<crate::modrinth::ModIssue>>,
+    profile_name: Field,
+    adding_profile: bool,
     checking: bool,
     checked: Option<String>,
     name: Field,
@@ -252,8 +255,9 @@ impl App {
         self.manage.checking = true;
         let place = self.place(&i);
         let is_horizon = i.loader == Loader::Horizon;
+        let id_updates = i.id.clone();
         self.later(
-            move || (i.id, if is_horizon { crate::horizon_mods::check_updates(&place) } else { place.check() }),
+            move || (id_updates, if is_horizon { crate::horizon_mods::check_updates(&place) } else { place.check() }),
             |a, (of, r)| {
                 a.manage.checking = false;
                 match r {
@@ -267,6 +271,20 @@ impl App {
                 }
             },
         );
+        if !is_horizon {
+            let place2 = self.place(&i);
+            let id_issues = i.id.clone();
+            self.later(
+                move || (id_issues, place2.check_issues()),
+                |a, (of, r)| {
+                    if a.items_of == of {
+                        if let Ok(list) = r {
+                            a.manage.issues = Some(list);
+                        }
+                    }
+                },
+            );
+        }
     }
     fn update(&mut self, which: Vec<Item>) {
         let Some(i) = self.current().cloned() else { return };
@@ -300,7 +318,8 @@ impl App {
         let t = u.theme;
         let Some(tab) = self.manage.tab else { return };
         if self.manage.of != i.id {
-            (self.manage.worlds, self.manage.shots, self.manage.log, self.manage.crashes, self.manage.javas, self.manage.checked) = (None, None, None, None, None, None);
+            (self.manage.worlds, self.manage.shots, self.manage.log, self.manage.crashes, self.manage.javas, self.manage.issues, self.manage.checked) = (None, None, None, None, None, None, None);
+            self.manage.adding_profile = false;
             self.tab(tab);
         }
         u.panel(c, 28.0);
@@ -356,7 +375,116 @@ impl App {
         }
         let words = self.manage.checked.clone().unwrap_or_else(|| match self.items.len() { 0 => String::new(), n => count(n as u64, "thing").to_string() });
         u.text(&words, v.x + 12.0, v.y + 12.0, x - v.x - 20.0, 14.0, false, t.soft);
-        let view = r(v.x, v.y + 52.0, v.w, v.h - 52.0);
+        let mut top_y = v.y + 50.0;
+        // Visual Profiles (One-Click Loadouts)
+        if !self.items.is_empty() {
+            let mut px = v.x + 8.0;
+            let profiles = i.profiles.clone();
+            for prof in &profiles {
+                let cw = u.measure(&prof.name, 13.0, true) + 20.0;
+                if px + cw > v.x + v.w - 110.0 {
+                    break;
+                }
+                let on = i.active_profile == prof.name;
+                if self.choice(u, &prof.name, r(px, top_y, cw, 32.0), on) {
+                    let place = self.place(i);
+                    let mut errs = false;
+                    for item in &self.items {
+                        let want_off = prof.disabled_files.contains(&item.file);
+                        if item.off != want_off {
+                            if place.toggle(item).is_err() {
+                                errs = true;
+                            }
+                        }
+                    }
+                    let pname = prof.name.clone();
+                    self.record(|inst| inst.active_profile = pname.clone());
+                    self.reload_items();
+                    if errs {
+                        self.say("Some items could not be toggled because the game is using them.");
+                    } else {
+                        self.say(format!("Applied preset \"{}\".", prof.name));
+                    }
+                }
+                px += cw + 4.0;
+            }
+            if !i.active_profile.is_empty() && profiles.iter().any(|p| p.name == i.active_profile) {
+                if u.button("del preset", r(px, top_y, 32.0, 32.0), Kind::Ghost, Some("trash"), "", "Delete active preset", true) {
+                    let active = i.active_profile.clone();
+                    self.record(|inst| {
+                        inst.profiles.retain(|p| p.name != active);
+                        inst.active_profile.clear();
+                    });
+                }
+                px += 36.0;
+            }
+            if self.manage.adding_profile {
+                let sw = u.button_width("Save", false, false);
+                let fw = (v.x + v.w - 16.0 - px - sw - 6.0).clamp(90.0, 170.0);
+                let enter = u.field("preset name", r(px, top_y, fw, 32.0), &mut self.manage.profile_name, "Preset name", None);
+                let can_save = !self.manage.profile_name.text.trim().is_empty();
+                if (u.button("save preset", r(px + fw + 6.0, top_y, sw, 32.0), Kind::Primary, None, "Save", "", can_save) || enter) && can_save {
+                    let pname = self.manage.profile_name.text.trim().to_string();
+                    let disabled_files: Vec<String> = self.items.iter().filter(|it| it.off).map(|it| it.file.clone()).collect();
+                    self.record(|inst| {
+                        inst.profiles.retain(|p| p.name != pname);
+                        inst.profiles.push(overgrove_core::VisualProfile { name: pname.clone(), disabled_files });
+                        inst.active_profile = pname;
+                    });
+                    self.manage.profile_name.set("");
+                    self.manage.adding_profile = false;
+                }
+            } else {
+                let pw = u.button_width("Save preset", true, false);
+                if u.button("new preset", r(px, top_y, pw, 32.0), Kind::Quiet, Some("plus"), "Save preset", "", true) {
+                    self.manage.adding_profile = true;
+                    self.manage.profile_name.set("");
+                }
+            }
+            top_y += 40.0;
+        }
+        // Mod Conflict & Missing Dependency Banner
+        if let Some(issues) = self.manage.issues.clone().filter(|list| !list.is_empty()) {
+            let shown = issues.len().min(3);
+            let missing_ids: Vec<(String, String)> = issues
+                .iter()
+                .filter(|x| x.kind == crate::modrinth::IssueKind::MissingRequired)
+                .map(|x| (x.target_id.clone(), x.target_title.clone()))
+                .collect();
+            let bh = 22.0 + shown as f32 * 22.0 + if missing_ids.is_empty() { 0.0 } else { 10.0 };
+            u.fill(r(v.x + 8.0, top_y, v.w - 16.0, bh), 15.0, t.sunk);
+            let iw_btn = if missing_ids.is_empty() { 0.0 } else { u.button_width("Install missing", false, false) + 12.0 };
+            for (idx, issue) in issues.iter().take(3).enumerate() {
+                let msg = match issue.kind {
+                    crate::modrinth::IssueKind::MissingRequired => format!("{} requires {}", issue.source_title, issue.target_title),
+                    crate::modrinth::IssueKind::Incompatible => format!("{} conflicts with {}", issue.source_title, issue.target_title),
+                };
+                u.text(&msg, v.x + 20.0, top_y + 11.0 + idx as f32 * 22.0, v.w - 40.0 - iw_btn, 13.0, true, t.bad);
+            }
+            if !missing_ids.is_empty() {
+                let bw = u.button_width("Install missing", false, false);
+                if u.button("install missing deps", r(v.x + v.w - 18.0 - bw, top_y + (bh - 34.0) / 2.0, bw, 34.0), Kind::Primary, None, "Install missing", "", !self.busy("install deps")) {
+                    let place = self.place(i);
+                    self.job(
+                        "install deps",
+                        "Installing missing dependencies",
+                        move |tick| {
+                            let mut added = Vec::new();
+                            for (pid, _) in missing_ids {
+                                added.extend(place.install(What::Mod, &pid, None, None, tick)?);
+                            }
+                            Ok(added)
+                        },
+                        |a, _| {
+                            a.manage.issues = None;
+                            a.reload_items();
+                        },
+                    );
+                }
+            }
+            top_y += bh + 8.0;
+        }
+        let view = r(v.x, top_y, v.w, (v.y + v.h - top_y).max(60.0));
         if self.items.is_empty() {
             let s = if i.loader == Loader::Vanilla { "Nothing added yet. Resource packs work as it is; the first mod you choose also sets up a mod loader." } else { "Nothing added yet. Choose Add to find mods, packs and shaders." };
             u.block(s, view.x + 12.0, view.y + 12.0, view.w - 24.0, 15.0, false, t.soft);
@@ -768,7 +896,11 @@ impl App {
         if u.switch("option fullscreen", r(x - 12.0, y, iw + 24.0, 44.0), "Start in full screen", "", i.fullscreen) {
             new.fullscreen ^= true;
         }
-        y += 54.0;
+        y += 50.0;
+        if u.switch("option auto backup", r(x - 12.0, y, iw + 24.0, 56.0), "Auto-backup latest world before launch", "Keeps the last 3 automatic backups", i.auto_backup) {
+            new.auto_backup ^= true;
+        }
+        y += 60.0;
         u.text("Window size, if you want a fixed one", x, y, iw, 13.0, false, t.soft);
         u.field("option width", r(x, y + 22.0, half, 44.0), &mut m.width, "Width", None);
         u.field("option height", r(x + half + 10.0, y + 22.0, half, 44.0), &mut m.height, "Height", None);
@@ -891,7 +1023,7 @@ impl App {
         // What a job or another page put there meanwhile stays.
         let since = std::mem::replace(&mut self.manage, m);
         self.manage.loaders.extend(since.loaders);
-        if new.version != i.version || new.loader != i.loader || new.name != i.name || new.group != i.group || new.loader_version != i.loader_version || new.memory_mb != i.memory_mb || new.java != i.java || new.jvm_args != i.jvm_args || new.window != i.window || new.fullscreen != i.fullscreen {
+        if new.version != i.version || new.loader != i.loader || new.name != i.name || new.group != i.group || new.loader_version != i.loader_version || new.memory_mb != i.memory_mb || new.java != i.java || new.jvm_args != i.jvm_args || new.window != i.window || new.fullscreen != i.fullscreen || new.auto_backup != i.auto_backup {
             self.record(|i| *i = new);
         }
     }

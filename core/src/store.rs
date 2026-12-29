@@ -49,6 +49,13 @@ impl Loader {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualProfile {
+    pub name: String,
+    #[serde(default)]
+    pub disabled_files: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub started: u64,
     pub seconds: u64,
@@ -89,6 +96,12 @@ pub struct Instance {
     pub window: Option<[u32; 2]>,
     #[serde(default)]
     pub fullscreen: bool,
+    #[serde(default)]
+    pub profiles: Vec<VisualProfile>,
+    #[serde(default)]
+    pub active_profile: String,
+    #[serde(default)]
+    pub auto_backup: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -233,6 +246,9 @@ impl Store {
             jvm_args: String::new(),
             window: None,
             fullscreen: false,
+            profiles: Vec::new(),
+            active_profile: String::new(),
+            auto_backup: false,
         };
         self.save_instance(&i)?;
         self.instances.push(i.clone());

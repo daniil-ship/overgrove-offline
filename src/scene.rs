@@ -430,6 +430,18 @@ impl Scene {
         let v = [x * HALF_TAN * self.size[0] / self.size[1].max(1.0), y * HALF_TAN, -1.0];
         [0, 1, 2].map(|c| (0..3).map(|r| v[r] * m[r][c]).sum())
     }
+    pub fn project(&self, p: V3, ui_size: [f32; 2]) -> Option<[f32; 2]> {
+        let m = turn(self.eye_turn[0], self.eye_turn[1], 0.0).0;
+        let d = [p[0] - self.eye[0], p[1] - self.eye[1], p[2] - self.eye[2]];
+        let cam = [0, 1, 2].map(|c| (0..3).map(|r| d[r] * m[c][r]).sum::<f32>());
+        if cam[2] >= -0.05 {
+            return None;
+        }
+        let aspect = ui_size[0] / ui_size[1].max(1.0);
+        let ndc_x = cam[0] / (-cam[2] * HALF_TAN * aspect);
+        let ndc_y = cam[1] / (-cam[2] * HALF_TAN);
+        Some([(ndc_x + 1.0) * 0.5 * ui_size[0], (1.0 - ndc_y) * 0.5 * ui_size[1]])
+    }
     /// Nothing nearer than this is ever in view, which lets a small depth buffer stay exact.
     pub fn near(&self) -> f32 {
         ((self.s.dist.x - 1.0) * 0.35).max(0.2)

@@ -113,6 +113,9 @@ pub fn sha1_of(p: &Path) -> Option<String> {
 
 /// Any picture Windows can read (PNG, JPEG, WebP, GIF), shrunk to fit so it costs little memory.
 pub fn picture(data: &[u8], max: u32) -> Option<Image> {
+    if let Some(img) = crate::tex::decode(data).filter(|i| i.w.max(i.h) <= max && i.w > 0 && i.h > 0) {
+        return Some(img);
+    }
     use windows::Win32::{Graphics::Imaging::*, System::Com::*};
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -120,19 +123,23 @@ pub fn picture(data: &[u8], max: u32) -> Option<Image> {
         let s = f.CreateStream().ok()?;
         s.InitializeFromMemory(data).ok()?;
         let frame = f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
-        let (mut w, mut h) = (0, 0);
-        frame.GetSize(&mut w, &mut h).ok()?;
-        if w == 0 || h == 0 || w > 12000 || h > 12000 {
+        let (mut orig_w, mut orig_h) = (0, 0);
+        frame.GetSize(&mut orig_w, &mut orig_h).ok()?;
+        if orig_w == 0 || orig_h == 0 || orig_w > 12000 || orig_h > 12000 {
             return None;
         }
-        let k = (max as f32 / w.max(h) as f32).min(1.0);
-        let (w, h) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+        let k = (max as f32 / orig_w.max(orig_h) as f32).min(1.0);
+        let (w, h) = (((orig_w as f32 * k) as u32).max(1), ((orig_h as f32 * k) as u32).max(1));
         let c = f.CreateFormatConverter().ok()?;
-        c.Initialize(&frame, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-        let z = f.CreateBitmapScaler().ok()?;
-        z.Initialize(&c, w, h, WICBitmapInterpolationModeFant).ok()?;
+        if w != orig_w || h != orig_h {
+            let z = f.CreateBitmapScaler().ok()?;
+            z.Initialize(&frame, w, h, WICBitmapInterpolationModeFant).ok()?;
+            c.Initialize(&z, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        } else {
+            c.Initialize(&frame, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        }
         let mut px = vec![0; (w * h * 4) as usize];
-        z.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+        c.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
         Some(Image { w, h, px })
     }
 }
@@ -164,7 +171,7 @@ pub fn skin_of(player: &str) -> Result<(String, Vec<u8>), String> {
     let file = url.rsplit('/').next().filter(|f| f.chars().all(|c| c.is_ascii_hexdigit())).ok_or("Mojang sent an odd skin address.")?;
     Ok((id.name, bytes(&format!("https://textures.minecraft.net/texture/{file}"), 1 << 20)?))
 }
-fn base64(s: &str) -> Vec<u8> {
+pub(crate) fn base64(s: &str) -> Vec<u8> {
     let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
     for c in s.bytes() {
         let v = match c {
@@ -183,4 +190,25 @@ fn base64(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_preserves_rgba_channels() {
+        let red = Image {
+            w: 4,
+            h: 4,
+            px: [255, 0, 0, 255].repeat(16),
+        };
+        let bytes = crate::tex::encode(&red);
+        for img in [picture(&bytes, 16).unwrap(), picture(&bytes, 2).unwrap()] {
+            assert!(img.px[0] > 240, "expected red channel > 240, got {:?}", &img.px[..4]);
+            assert!(img.px[1] < 15, "expected green channel < 15, got {:?}", &img.px[..4]);
+            assert!(img.px[2] < 15, "expected blue channel < 15, got {:?}", &img.px[..4]);
+            assert_eq!(img.px[3], 255);
+        }
+    }
 }
