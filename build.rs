@@ -1,14 +1,67 @@
 //! Compiles the shaders and the Windows resources (icon, manifest) ahead of time, so nothing is compiled on the player's PC.
+//!
+//! Cross-building from a non-Windows host: point `OVERGROVE_CSO_DIR` at a folder holding one
+//! `<entry>.cso` per shader entry point (SM 5_0 DXBC, e.g. from FXC), and they are copied in
+//! place of calling D3DCompile. The `.res` and the MSVC-only link flags are then skipped, so
+//! this only matters to whoever cross-builds; a plain Windows build is unchanged.
 use std::{env, fs, path::Path};
-use windows::{Win32::Graphics::Direct3D::Fxc::*, core::PCSTR};
+
+const ENTRIES: [&str; 11] = ["vsMain", "vsShadow", "psShadow", "psBlock", "psSkin", "psWater", "psPortal", "psCloud", "psCard", "vsSky", "psSky"];
 
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
+    println!("cargo:rerun-if-env-changed=OVERGROVE_CSO_DIR");
     println!("cargo:rerun-if-changed=src/shaders/scene.hlsl");
     println!("cargo:rerun-if-changed=assets/overgrove.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    let out = Path::new(&out);
+    match env::var("OVERGROVE_CSO_DIR") {
+        Ok(dir) => {
+            for entry in ENTRIES {
+                let from = Path::new(&dir).join(format!("{entry}.cso"));
+                fs::copy(&from, out.join(format!("{entry}.cso")))
+                    .unwrap_or_else(|e| panic!("couldn't copy {} from OVERGROVE_CSO_DIR={dir}: {e}", from.display()));
+            }
+        }
+        Err(_) => compile_shaders(out),
+    }
+    let target = env::var("TARGET").unwrap_or_default();
+    if target.ends_with("windows-msvc") {
+        let res = out.join("overgrove.res");
+        fs::write(&res, resources(&fs::read("assets/overgrove.ico").unwrap())).unwrap();
+        println!("cargo:rustc-link-arg-bins={}", res.display());
+        // The libraries named in the exe come from System32 only.
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    } else if target.ends_with("windows-gnu") {
+        // GNU ld cannot take the .res above, and the window's icon is loaded from the exe's own
+        // resources at startup, so compile the same icon and manifest with windres instead.
+        let manifest = out.join("overgrove.manifest");
+        fs::write(&manifest, MANIFEST).unwrap();
+        let ico = env::current_dir().unwrap().join("assets/overgrove.ico");
+        let rc = out.join("overgrove.rc");
+        let path = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        fs::write(&rc, format!("1 ICON \"{}\"\n1 RT_MANIFEST \"{}\"\n", path(&ico), path(&manifest))).unwrap();
+        let obj = out.join("overgrove-res.o");
+        let windres = ["x86_64-w64-mingw32-windres", "windres"]
+            .iter()
+            .find(|bin| std::process::Command::new(bin).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()))
+            .unwrap_or_else(|| panic!("a windows-gnu build needs windres from MinGW-w64 in PATH"));
+        let made = std::process::Command::new(windres).arg("-O").arg("coff").arg(&rc).arg("-o").arg(&obj).status();
+        assert!(made.is_ok_and(|s| s.success()), "windres couldn't build {} from {}", obj.display(), rc.display());
+        println!("cargo:rustc-link-arg-bins={}", obj.display());
+    }
+}
+
+/// The application manifest: PerMonitorV2 DPI awareness and long paths. Also used for the
+/// .res of a Microsoft-linker build, so both toolchains embed the same thing.
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo><application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application></assembly>"#;
+
+/// FXC through D3DCompile, as on a Windows build machine.
+#[cfg(windows)]
+fn compile_shaders(out: &Path) {
+    use windows::{Win32::Graphics::Direct3D::Fxc::*, core::PCSTR};
     let src = fs::read("src/shaders/scene.hlsl").unwrap();
-    for entry in ["vsMain", "vsShadow", "psShadow", "psBlock", "psSkin", "psWater", "psPortal", "psCloud", "psCard", "vsSky", "psSky"] {
+    for entry in ENTRIES {
         let (e, t) = (format!("{entry}\0"), if entry.starts_with("vs") { "vs_5_0\0" } else { "ps_5_0\0" });
         unsafe {
             let (mut code, mut err) = (None, None);
@@ -18,14 +71,14 @@ fn main() {
                 panic!("{entry}: {}", String::from_utf8_lossy(std::slice::from_raw_parts(e.GetBufferPointer() as *const u8, e.GetBufferSize())));
             }
             let c = code.unwrap();
-            fs::write(Path::new(&out).join(format!("{entry}.cso")), std::slice::from_raw_parts(c.GetBufferPointer() as *const u8, c.GetBufferSize())).unwrap();
+            fs::write(out.join(format!("{entry}.cso")), std::slice::from_raw_parts(c.GetBufferPointer() as *const u8, c.GetBufferSize())).unwrap();
         }
     }
-    let res = Path::new(&out).join("overgrove.res");
-    fs::write(&res, resources(&fs::read("assets/overgrove.ico").unwrap())).unwrap();
-    println!("cargo:rustc-link-arg-bins={}", res.display());
-    // The libraries named in the exe come from System32 only.
-    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+}
+
+#[cfg(not(windows))]
+fn compile_shaders(_out: &Path) {
+    panic!("set OVERGROVE_CSO_DIR to a folder of precompiled SM 5_0 .cso files when building off Windows");
 }
 
 /// A .res file, written by hand: every icon size, their group, and the manifest.
@@ -59,7 +112,7 @@ fn resources(ico: &[u8]) -> Vec<u8> {
     }
     entry(14, 1, &group);
     entry(16, 1, &version());
-    entry(24, 1, br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo><application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application></assembly>"#);
+    entry(24, 1, MANIFEST.as_bytes());
     out
 }
 
