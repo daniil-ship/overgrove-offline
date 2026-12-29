@@ -7,7 +7,6 @@ pub enum Part {
     #[default]
     Game,
     Appearance,
-    Accounts,
     Privacy,
     About,
 }
@@ -49,7 +48,7 @@ impl App {
 
     pub(super) fn settings_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, end: f32) {
         let mut bx = x - 4.0;
-        for (p, n) in [(Part::Game, "Game"), (Part::Appearance, "Appearance"), (Part::Accounts, "Accounts"), (Part::Privacy, "Privacy"), (Part::About, "About")] {
+        for (p, n) in [(Part::Game, "Game"), (Part::Appearance, "Appearance"), (Part::Privacy, "Privacy"), (Part::About, "About")] {
             let bw = u.measure(n, 15.0, true) + 26.0;
             if self.choice(u, n, r(bx, y, bw, 40.0), self.part == p) {
                 self.part = p;
@@ -61,10 +60,12 @@ impl App {
         match self.part {
             Part::Game => self.game_part(u, v),
             Part::Appearance => self.appearance_part(u, v),
-            Part::Accounts => self.accounts_part(u, v),
             Part::Privacy => self.privacy_part(u, v),
             Part::About => self.about_part(u, v),
         }
+    }
+    pub(super) fn accounts_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, end: f32) {
+        self.accounts_part(u, r(x - 12.0, y, iw + 24.0, end - y));
     }
     fn game_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;

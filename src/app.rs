@@ -43,6 +43,7 @@ struct Menu {
 enum Sheet {
     New,
     Settings,
+    Accounts,
     Optimize,
     Report,
     Import,
@@ -58,6 +59,13 @@ struct Skin {
     key: String,
     name: String,
     slim: bool,
+}
+struct RunningInstance {
+    id: String,
+    name: String,
+    launch: Launch,
+    started: u64,
+    since: Option<Instant>,
 }
 
 pub struct App {
@@ -77,7 +85,9 @@ pub struct App {
     trying: Option<String>,
     launch: Option<Launch>,
     playing: String,
+    playing_id: String,
     since: Option<Instant>,
+    background_runs: Vec<RunningInstance>,
     recorded: bool,
     note: Option<(String, Option<String>)>, // words, and the instance whose log explains them
     note_shown: (String, Option<String>),
@@ -130,7 +140,6 @@ pub struct App {
     launcher_since: u64,
     last_presence: Option<(String, String)>,
     minimized_for_launch: bool,
-    browsing_while_playing: bool,
     launch_started: u64,
     last_update_check: Instant,
 }
@@ -176,10 +185,10 @@ impl App {
         default_jvm.set(&store.settings.default_jvm_args);
         let mut a = App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
-            textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), since: None, recorded: true,
+            textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             manage: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, browsing_while_playing: false, launch_started: 0, last_update_check: Instant::now(),
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
@@ -360,6 +369,11 @@ impl App {
         if self.launch.is_some() {
             return;
         }
+        if let Some(r) = self.background_runs.iter().find(|r| r.id == id) {
+            let name = r.name.clone();
+            self.say(format!("{name} is already running."));
+            return;
+        }
         if self.accounts.current().is_none() {
             self.open(Sheet::SignInPrompt(id.into(), join));
             return;
@@ -368,6 +382,11 @@ impl App {
     }
     fn start_confirmed(&mut self, id: &str, join: Option<String>) {
         if self.launch.is_some() {
+            return;
+        }
+        if let Some(r) = self.background_runs.iter().find(|r| r.id == id) {
+            let name = r.name.clone();
+            self.say(format!("{name} is already running."));
             return;
         }
         self.select(id);
@@ -382,8 +401,8 @@ impl App {
             i.fullscreen = true;
         }
         self.playing = i.name.clone();
+        self.playing_id = i.id.clone();
         self.minimized_for_launch = false;
-        self.browsing_while_playing = false;
         self.launch_started = now();
         (self.note, self.sheet, self.trying, self.editor, self.island_editor) = (None, None, None, None, None);
         self.scene.island_edit = false;
@@ -469,12 +488,10 @@ impl App {
                     }
                     self.scene.progress = 1.0;
                     // Only walk through a portal that stands.
-                    if !self.browsing_while_playing {
-                        if self.scene.act == Act::Build && self.scene.portal_stands() {
-                            self.scene.act(Act::Light);
-                        } else if self.scene.act == Act::Light && self.scene.act_seconds() > 1.25 {
-                            self.scene.act(Act::Enter);
-                        }
+                    if self.scene.act == Act::Build && self.scene.portal_stands() {
+                        self.scene.act(Act::Light);
+                    } else if self.scene.act == Act::Light && self.scene.act_seconds() > 1.25 {
+                        self.scene.act(Act::Enter);
                     }
                 }
                 p => {
@@ -497,7 +514,6 @@ impl App {
                     }
                     self.launch = None;
                     self.minimized_for_launch = false;
-                    self.browsing_while_playing = false;
                     self.refresh_recent_worlds();
                     self.scene.act(Act::Idle);
                 }
@@ -511,6 +527,41 @@ impl App {
                 });
             }
         }
+        let mut active_runs = Vec::with_capacity(self.background_runs.len());
+        for mut run in std::mem::take(&mut self.background_runs) {
+            let st = run.launch.status();
+            match st.phase {
+                Phase::Preparing | Phase::Starting => active_runs.push(run),
+                Phase::Playing => {
+                    run.since.get_or_insert_with(Instant::now);
+                    active_runs.push(run);
+                }
+                p => {
+                    let played_secs = if run.since.is_some() { run.launch.seconds_played() } else { 0 };
+                    let (crashed, summary) = match p {
+                        Phase::Failed(e) => {
+                            let summary = e.clone();
+                            self.note = Some((e, Some(run.id.clone())));
+                            (true, summary)
+                        }
+                        _ => (false, String::new()),
+                    };
+                    if run.since.is_some() || crashed {
+                        if let Some(inst) = self.store.instances.iter_mut().find(|x| x.id == run.id) {
+                            inst.total_seconds += played_secs;
+                            inst.sessions.insert(0, overgrove_core::SessionRecord { started: run.started, seconds: played_secs, crashed, summary });
+                            inst.sessions.truncate(20);
+                            let saved = inst.clone();
+                            if let Err(e) = self.store.save_instance(&saved) {
+                                self.say(e);
+                            }
+                        }
+                    }
+                    self.refresh_recent_worlds();
+                }
+            }
+        }
+        self.background_runs = active_runs;
         let (biome_key, biome_style, spawn) = match self.current() {
             Some(i) => {
                 let (k, st) = self.custom_biome_key(&i.id, &i.biome);
@@ -541,7 +592,7 @@ impl App {
             }
             return;
         }
-        let details = if self.launch.is_some() && self.since.is_some() {
+        let details = if (self.launch.is_some() && self.since.is_some()) || !self.background_runs.is_empty() {
             "In-game"
         } else if self.store.settings.discord_standby && self.last_input.elapsed().as_secs() >= 300 {
             "Standby"
@@ -615,7 +666,7 @@ impl App {
             .map(|c| c.url.clone())
     }
     pub fn go(&mut self, p: Page) {
-        if self.launch.is_none() || self.browsing_while_playing {
+        if self.launch.is_none() {
             // Paint that isn't saved stays on the easel.
             if self.editor.as_ref().is_some_and(|e| e.changed) {
                 self.scene.go(Page::Skins);
@@ -697,7 +748,7 @@ impl App {
             self.note(u);
             return;
         }
-        let idle = (self.launch.is_none() || self.browsing_while_playing) && self.scene.act == Act::Idle;
+        let idle = self.launch.is_none() && self.scene.act == Act::Idle;
         let modal = self.sheet.is_some() || self.menu.is_some();
         if u.keys.contains(&Key::Escape) {
             if self.menu.is_some() {
@@ -853,22 +904,25 @@ impl App {
         if u.button("settings", r(w - 72.0, 32.0, 40.0, 40.0), Kind::Ghost, Some("gear"), "", "Settings", true) {
             self.open(Sheet::Settings);
         }
-        // Whose head this is matters more once there is an account; until then it leads to the wardrobe.
+        // Account button: shows the player's face (or a user icon before textures load) and opens Accounts.
+        let b = r(w - 132.0, 28.0, 48.0, 48.0);
+        u.panel(b, 16.0);
+        let k = id("face");
+        let (hover, _, chosen) = u.hit(k, b);
+        let tip = self.accounts.current().map_or_else(|| "Accounts".into(), |a| format!("Accounts ({})", a.name));
+        u.named(k, &tip);
         if self.textures {
-            let b = r(w - 132.0, 28.0, 48.0, 48.0);
-            u.panel(b, 16.0);
-            let k = id("face");
-            let (hover, _, chosen) = u.hit(k, b);
-            u.named(k, "Change skin");
             let key = self.skin();
             self.skin_parts(u, g, &key, b.x + 10.0, b.y + 10.0, 3.5, &[[8., 8., 8., 8., 0., 0.], [40., 8., 8., 8., 0., 0.]]);
-            u.focus_ring(k, b, 16.0);
-            if hover {
-                u.tip(b, "Change skin");
-            }
-            if chosen {
-                self.go(Page::Skins);
-            }
+        } else {
+            u.icon("user", b.x + 14.0, b.y + 14.0, 20.0, u.theme.ink);
+        }
+        u.focus_ring(k, b, 16.0);
+        if hover {
+            u.tip(b, &tip);
+        }
+        if chosen {
+            self.open(Sheet::Accounts);
         }
     }
 
@@ -1160,30 +1214,34 @@ impl App {
     }
 
     fn launching(&mut self, u: &mut Ui) {
+        let t = u.theme;
+        if self.launch.is_none() {
+            if self.background_runs.is_empty() {
+                return;
+            }
+            (u.alpha, u.live) = (1.0, true);
+            for (idx, run) in self.background_runs.iter().enumerate() {
+                let label = format!("Playing {}", run.name);
+                let sw = u.button_width("Stop", false, false);
+                let lw = u.measure(&label, 14.0, true).min(240.0);
+                let pw = lw + sw + 52.0;
+                let p = r(u.size[0] - 28.0 - pw, u.size[1] - 28.0 - 52.0 - idx as f32 * 60.0, pw, 52.0);
+                u.panel(p, 20.0);
+                u.text(&label, p.x + 18.0, p.y + 18.0, lw + 4.0, 14.0, true, t.ink);
+                if u.button(&format!("stop bg {idx}"), r(p.x + p.w - 12.0 - sw, p.y + 8.0, sw, 36.0), Kind::Quiet, None, "Stop", "", true) {
+                    run.launch.cancel();
+                }
+            }
+            return;
+        }
         let on = self.launch.is_some();
         let a = u.ease(id("launching"), on as i32 as f32);
         if a < 0.02 {
             return;
         }
         (u.alpha, u.live) = (a.min(1.0), on);
-        let t = u.theme;
         let s = self.launch.as_ref().map(|l| l.status());
         let playing = s.as_ref().is_some_and(|s| s.phase == Phase::Playing);
-        if playing && self.browsing_while_playing {
-            let label = format!("Playing {}", self.playing);
-            let sw = u.button_width("Stop", false, false);
-            let lw = u.measure(&label, 14.0, true).min(240.0);
-            let pw = lw + sw + 52.0;
-            let p = r(u.size[0] - 28.0 - pw, u.size[1] - 28.0 - 52.0, pw, 52.0);
-            u.panel(p, 20.0);
-            u.text(&label, p.x + 18.0, p.y + 18.0, lw + 4.0, 14.0, true, t.ink);
-            if u.button("stop", r(p.x + p.w - 12.0 - sw, p.y + 8.0, sw, 36.0), Kind::Quiet, None, "Stop", "", true) {
-                if let Some(l) = &self.launch {
-                    l.cancel();
-                }
-            }
-            return;
-        }
         let title = format!("{} {}", if playing { "Playing" } else { "Opening" }, self.playing);
         let words = if playing { "Overgrove rests until you come back.".into() } else { s.map_or(String::new(), |s| s.text) };
         let th = u.block_height(&title, 372.0, 26.0, true);
@@ -1202,8 +1260,17 @@ impl App {
         if playing {
             let back_w = u.button_width("Back", true, false);
             if u.button("back", r(p.x + 34.0 + bw, p.y + ph - 62.0, back_w, 42.0), Kind::Quiet, Some("back"), "Back", "", true) {
-                self.browsing_while_playing = true;
-                self.scene.act(Act::Idle);
+                if let Some(launch) = self.launch.take() {
+                    self.background_runs.push(RunningInstance {
+                        id: self.playing_id.clone(),
+                        name: self.playing.clone(),
+                        launch,
+                        started: self.launch_started,
+                        since: self.since.take(),
+                    });
+                    self.minimized_for_launch = false;
+                    self.scene.act(Act::Idle);
+                }
             }
         }
     }
@@ -1264,14 +1331,15 @@ impl App {
         (u.alpha, u.live) = (a, on && self.menu.is_none());
         u.fill(r(0.0, 0.0, w, h), 0.0, [0.03, 0.05, 0.08, 0.38]);
         u.over = true;
-        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
-        let pw = match s { Sheet::New | Sheet::Settings | Sheet::Import | Sheet::Report => 540.0, _ => 480.0f32 }.min(w - 40.0);
+        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
+        let pw = match s { Sheet::New | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report => 540.0, _ => 480.0f32 }.min(w - 40.0);
         let p = r((w - pw) / 2.0, (h - ph) / 2.0 + 12.0 * (1.0 - a), pw, ph);
         u.panel(p, 28.0);
         let (x, iw) = (p.x + 24.0, pw - 48.0);
         let title = match &s {
             Sheet::New => "New instance",
             Sheet::Settings => "Settings",
+            Sheet::Accounts => "Accounts",
             Sheet::Optimize => "Optimize",
             Sheet::Report => "Report a bug",
             Sheet::Import => "Bring in an instance",
@@ -1290,6 +1358,7 @@ impl App {
         match s {
             Sheet::New => self.new_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Settings => self.settings_sheet(u, x, p.y + 72.0, iw, p.y + ph - 20.0),
+            Sheet::Accounts => self.accounts_sheet(u, x, p.y + 72.0, iw, p.y + ph - 20.0),
             Sheet::Optimize => self.optimize_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Report => self.report_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Import => self.import_sheet(u, x, p.y + 72.0, iw, foot),
@@ -1367,8 +1436,7 @@ impl App {
                 let half = (iw - 8.0) / 2.0;
                 if u.button("prompt signin", r(x, foot, half, 48.0), Kind::Primary, None, "Sign in", "", true) {
                     self.sheet = None;
-                    self.part = settings::Part::Accounts;
-                    self.open(Sheet::Settings);
+                    self.open(Sheet::Accounts);
                     if !crate::config::MICROSOFT_APP.is_empty() {
                         self.sign_in();
                     }
@@ -1489,7 +1557,7 @@ impl App {
             "import" => self.open(Sheet::Import),
             "optimize" => if b == "go" { self.optimize() } else if b == "undo" { self.unoptimize() } else { self.open(Sheet::Optimize) },
             "report" => self.report(None),
-            "part" => self.part = [settings::Part::Game, settings::Part::Accounts, settings::Part::Privacy, settings::Part::About][b.parse::<usize>().unwrap_or(0) % 4],
+            "part" => self.part = [settings::Part::Game, settings::Part::Appearance, settings::Part::Privacy, settings::Part::About][b.parse::<usize>().unwrap_or(0) % 4],
             "tab" => self.tab([manage::Tab::Content, manage::Tab::Worlds, manage::Tab::Pictures, manage::Tab::Log, manage::Tab::Options][b.parse::<usize>().unwrap_or(0) % 5]),
             "check" => self.check_updates(),
             "paint" => self.edit(Some(&self.store.settings.skin.clone())),
@@ -1504,6 +1572,7 @@ impl App {
             "pick" => self.select(b),
             "menu" => self.menu = Some(Menu { key: 1, from: r(500.0, 200.0, 240.0, 42.0), items: (1..40).map(|n| format!("Item {n}")).collect(), at: 4, fresh: true }),
             "settings" => self.open(Sheet::Settings),
+            "accounts" => self.open(Sheet::Accounts),
             "server" => self.open(Sheet::Server(None)),
             "close" => (self.sheet, self.note) = (None, None),
             "biome" => self.record(|i| i.biome = b.into()),

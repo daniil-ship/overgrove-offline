@@ -368,8 +368,7 @@ impl App {
         let Some(account) = self.microsoft() else {
             u.block("Capes belong to a Microsoft account, so they need you to sign in. Then the ones you own appear here.", x, v.y + 10.0, iw, 15.0, false, t.soft);
             if u.button("to accounts", r(x, v.y + 76.0, 150.0, 44.0), Kind::Quiet, Some("user"), "Accounts", "", true) {
-                self.part = settings::Part::Accounts;
-                self.open(Sheet::Settings);
+                self.open(Sheet::Accounts);
             }
             return;
         };

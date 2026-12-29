@@ -497,7 +497,143 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
 
     let game_dir = store::game_dir(root, &instance.id);
     fs::create_dir_all(&game_dir).map_err(|e| format!("Couldn't create instance folder: {e}"))?;
-    let mut args = Vec::new();
+    let mut args = vec![
+        "--game-dir".into(),
+        game_dir.to_string_lossy().into_owned(),
+        "--home".into(),
+        game_dir.to_string_lossy().into_owned(),
+    ];
+
+    if let Some(horizon_dir) = exe.parent() {
+        let prepare_exe = horizon_dir.join("horizon-prepare.exe");
+        if prepare_exe.is_file() {
+            let api_out = Command::new(&prepare_exe)
+                .arg("--launch-api")
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+            let pinned_mc = api_out
+                .as_ref()
+                .and_then(|v| v["minecraft"].as_str())
+                .filter(|m| !m.is_empty())
+                .unwrap_or(instance.version.as_str())
+                .to_string();
+            let resources_dir = horizon_base.join("resources").join(&pinned_mc);
+            let checked = Command::new(&prepare_exe)
+                .args(["--check", "--root"])
+                .arg(horizon_dir)
+                .arg("--output")
+                .arg(&resources_dir)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .is_ok_and(|st| st.success());
+            if !checked {
+                s.set(Phase::Preparing, format!("Preparing Minecraft {pinned_mc} for Horizon"), 0.10);
+                let (version, _) = meta::resolve(root, &pinned_mc, crate::store::Loader::Vanilla, None, &s.cancel)?;
+                let version_json = root.join("meta/versions").join(format!("{pinned_mc}.json"));
+                let client = version.client_job(root, &pinned_mc)?;
+                let client_jar = client.path.clone();
+                let mut all_jobs = vec![client];
+                let server_jar_path = root.join("versions").join(&pinned_mc).join("server.jar");
+                let mut has_server_jar = server_jar_path.is_file();
+                if !has_server_jar {
+                    if let Ok(raw_v) = fs::read(&version_json) {
+                        if let Ok(vj) = serde_json::from_slice::<serde_json::Value>(&raw_v) {
+                            if let Some(url) = vj["downloads"]["server"]["url"].as_str() {
+                                all_jobs.push(net::Job {
+                                    url: url.to_string(),
+                                    path: server_jar_path.clone(),
+                                    sha1: vj["downloads"]["server"]["sha1"].as_str().map(String::from),
+                                    size: vj["downloads"]["server"]["size"].as_u64().unwrap_or(0),
+                                });
+                                has_server_jar = true;
+                            }
+                        }
+                    }
+                }
+                all_jobs.extend(version.libraries(root, &Env { features: vec![], os_version: windows_version() })?.jobs);
+                let component = version.java_version.as_ref().map_or("jre-legacy", |j| j.component.as_str());
+                let (mojang_java, java_jobs) = java_files(root, component)?;
+                all_jobs.extend(java_jobs);
+                all_jobs.extend(asset_list(root, &version, &pinned_mc)?.jobs);
+                let missing = net::missing(all_jobs);
+                let total: u64 = missing.iter().map(|j| j.size).sum();
+                if !missing.is_empty() {
+                    let got = AtomicU64::new(0);
+                    net::download_all(&missing, &s.cancel, &|add| {
+                        let cur = got.fetch_add(add.max(0) as u64, Relaxed) + add.max(0) as u64;
+                        let frac = if total > 0 { 0.15 + 0.45 * (cur as f32 / total as f32).min(1.0) } else { 0.35 };
+                        s.set(Phase::Preparing, format!("Downloading Minecraft {pinned_mc} for Horizon"), frac);
+                    })?;
+                }
+                let java_home = mojang_java.parent().and_then(|p| p.parent()).unwrap_or(root);
+                fs::create_dir_all(&resources_dir).map_err(|e| format!("Couldn't create Horizon resources folder: {e}"))?;
+                let mut cmd = Command::new(&prepare_exe);
+                cmd.args(["--prepare", "--complete", "--root"])
+                    .arg(horizon_dir)
+                    .arg("--output")
+                    .arg(&resources_dir)
+                    .arg("--version-json")
+                    .arg(&version_json)
+                    .arg("--client-jar")
+                    .arg(&client_jar);
+                if has_server_jar && server_jar_path.is_file() {
+                    cmd.arg("--server-jar").arg(&server_jar_path);
+                }
+                cmd.arg("--libraries-dir")
+                    .arg(root.join("libraries"))
+                    .arg("--assets-dir")
+                    .arg(root.join("assets"))
+                    .arg("--java-home")
+                    .arg(java_home)
+                    .args(["--progress", "json"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .creation_flags(CREATE_NO_WINDOW);
+                let mut child = cmd.spawn().map_err(|e| format!("Couldn't start horizon-prepare: {e}"))?;
+                let mut last_err = String::new();
+                if let Some(stdout) = child.stdout.take() {
+                    let mut reader = BufReader::new(stdout);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if s.cancel.load(Relaxed) {
+                            let _ = child.kill();
+                            return Err(net::CANCELLED.into());
+                        }
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                            if let Some(err) = v["error"].as_str() {
+                                last_err = err.to_string();
+                            } else {
+                                let msg = v["message"].as_str().unwrap_or("Preparing Horizon resources");
+                                let frac = v["fraction"].as_f64().unwrap_or(0.0) as f32;
+                                s.set(Phase::Preparing, msg, 0.60 + 0.35 * frac.clamp(0.0, 1.0));
+                            }
+                        }
+                        line.clear();
+                    }
+                }
+                let out = child.wait_with_output().map_err(|e| format!("horizon-prepare failed: {e}"))?;
+                if !out.status.success() {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let detail = if !last_err.is_empty() { last_err } else { stderr.trim().to_string() };
+                    return Err(if detail.is_empty() { "Horizon resource preparation failed.".into() } else { format!("Horizon resource preparation failed: {detail}") });
+                }
+            }
+            args.push("--resources".into());
+            args.push(resources_dir.to_string_lossy().into_owned());
+        }
+    }
+
+    if instance.fullscreen {
+        args.push("--fullscreen".into());
+    } else if let Some([w, h]) = instance.window {
+        args.push("--width".into());
+        args.push(w.to_string());
+        args.push("--height".into());
+        args.push(h.to_string());
+    }
     if let Player::Account { name, uuid, token, .. } = who {
         let session_path = game_dir.join("overgrove-session.json");
         let session_json = serde_json::json!({
@@ -512,7 +648,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
     }
     if let Some(j) = join.map(str::trim).filter(|j| !j.is_empty()) {
         if let Some(world) = j.strip_prefix("world:").map(str::trim).filter(|w| !w.is_empty()) {
-            args.push("--world".into());
+            args.push("--quickPlaySingleplayer".into());
             args.push(world.into());
         } else {
             args.push("--server".into());
