@@ -221,6 +221,7 @@ impl App {
 
         let s = self.store.settings.clone();
         for (key, words, more, on) in [
+            ("borderless", "Borderless window", if s.borderless { "Overgrove's own buttons, in the top row" } else { "The title bar of Windows" }, s.borderless),
             ("motion", "Motion", if s.motion { "The world moves" } else { "Everything holds still" }, s.motion),
             ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
             ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
@@ -231,6 +232,7 @@ impl App {
             if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
                 let s = &mut self.store.settings;
                 match key {
+                    "borderless" => s.borderless = !on,
                     "motion" => s.motion = !on,
                     "weather" => s.weather = !on,
                     "animals" => s.animals = !on,

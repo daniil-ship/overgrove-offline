@@ -144,7 +144,7 @@ impl App {
         let t = u.theme;
         let [w, h] = u.size;
         let pw = (w * 0.42).max(440.0);
-        let p = r(w - 28.0 - pw, 96.0, pw, h - 124.0);
+        let p = r(w - 28.0 - pw, 96.0 - up(), pw, h - 124.0 + up());
         u.panel(p, 28.0);
         let stage_cx = (w - pw - 28.0) / 2.0;
         if self.editor.is_some() {

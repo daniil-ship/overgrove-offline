@@ -637,7 +637,7 @@ mod tests {
     fn the_room_comes_and_goes() {
         for motion in [true, false] {
             let mut s = Scene::new("forest", motion);
-            let mut run = |s: &mut Scene, page, frames| {
+            let run = |s: &mut Scene, page, frames| {
                 s.go(page);
                 (0..frames).for_each(|_| s.step(1.0 / 60.0));
             };

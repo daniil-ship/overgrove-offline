@@ -267,14 +267,14 @@ impl App {
             u.moving = true;
         }
         let fw = if w < 1100.0 { 236.0 } else { 268.0 };
-        let p = r(28.0, 96.0, (w - 56.0 - 12.0 - fw).min(980.0), h - 124.0);
+        let p = r(28.0, 96.0 - up(), (w - 56.0 - 12.0 - fw).min(980.0), h - 124.0 + up());
         u.panel(p, 28.0);
         if self.browse.open.is_some() {
             self.detail_page(u, p);
         } else {
             self.results(u, p);
         }
-        let f = r(p.x + p.w + 12.0, 96.0, fw, p.h);
+        let f = r(p.x + p.w + 12.0, p.y, fw, p.h);
         u.panel(f, 28.0);
         self.filters(u, f);
     }

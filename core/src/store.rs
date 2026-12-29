@@ -160,6 +160,11 @@ pub struct Settings {
     pub animals: bool,
     /// Keep a copy before an instance moves to another Minecraft version.
     pub back_up_first: bool,
+    /// Overgrove's own buttons in its top row, in place of Windows' title bar.
+    pub borderless: bool,
+    /// Where the window was left: left, top, right, bottom.
+    pub window: Option<[i32; 4]>,
+    pub maximized: bool,
 }
 
 impl Default for Settings {
@@ -188,6 +193,9 @@ impl Default for Settings {
             weather: true,
             animals: true,
             back_up_first: true,
+            borderless: true,
+            window: None,
+            maximized: false,
         }
     }
 }

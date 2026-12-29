@@ -192,6 +192,10 @@ fn icon_path(n: &str) -> (&'static str, bool) {
         "play" => (PLAY, true),
         "mark" => (MARK, true),
         "plus" => ("M12 5 V19 M5 12 H19", false),
+        "win min" => ("M7 12 H17", false),
+        "win max" => ("M7 7 H17 V17 H7 Z", false),
+        "win back" => ("M7 10 H14 V17 H7 Z M10 10 V7 H17 V14 H14", false),
+        "win close" => ("M7 7 L17 17 M17 7 L7 17", false),
         "minus" => ("M5 12 H19", false),
         "close" => ("M6 6 L18 18 M18 6 L6 18", false),
         "check" => ("M5 12.5 L10 17.5 L19 7", false),
@@ -553,6 +557,12 @@ impl Ui {
             }
         }
         (hover, hover && self.down, chosen)
+    }
+    /// A button that Windows itself presses. Here it is only named, and True when a screen reader presses it.
+    pub fn outer(&mut self, name: &str, a: Rect) -> bool {
+        let key = id(name) ^ 91;
+        self.nodes.push(Node { key, role: Role::Button, name: name.into(), value: "named".into(), on: None, at: a });
+        self.asked.contains(&key)
     }
     pub fn focus_ring(&self, key: u64, a: Rect, radius: f32) {
         if self.live && self.focus == Some(key) && self.keyboard {

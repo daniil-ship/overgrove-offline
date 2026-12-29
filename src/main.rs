@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 mod access;
 mod app;
+mod chrome;
 mod config;
 mod desktop;
 mod life;
@@ -23,7 +24,7 @@ mod world;
 
 use app::App;
 use gfx::Gfx;
-use std::{cell::RefCell, path::PathBuf, time::Instant};
+use std::{cell::{Cell, RefCell}, path::PathBuf, time::Instant};
 use ui::{Key, Ui};
 use windows::{
     Win32::{
@@ -47,6 +48,8 @@ struct Input {
     wheel: f32,
     drops: Vec<PathBuf>,
     resized: bool,
+    /// The player is moving or resizing the window.
+    held: bool,
     closed: bool,
     hand: bool,
     beam: bool,
@@ -54,17 +57,47 @@ struct Input {
     quit: bool,
 }
 thread_local!(static INPUT: RefCell<Input> = RefCell::new(Input::default()));
+type Frame = dyn FnMut() -> Result<bool>;
+// Draws one picture. Windows runs a loop of its own while the window is moved or resized, and calls it from there.
+thread_local!(static FRAME: Cell<Option<*mut Frame>> = const { Cell::new(None) });
+/// True when Overgrove is done. None while a picture is already being drawn.
+fn frame() -> Option<Result<bool>> {
+    let f = FRAME.take()?;
+    let r = unsafe { (*f)() };
+    FRAME.set(Some(f));
+    Some(r)
+}
 fn input<T>(f: impl FnOnce(&mut Input) -> T) -> T {
     INPUT.with(|i| f(&mut i.borrow_mut()))
 }
 
 extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let at = || [(l.0 & 0xffff) as i16 as f32, (l.0 >> 16 & 0xffff) as i16 as f32];
+    if let Some(r) = chrome::answer(h, m, w, l) {
+        return r;
+    }
     unsafe {
         match m {
             WM_GETOBJECT => return access::answer(h, w, l).unwrap_or_else(|| DefWindowProcW(h, m, w, l)),
             WM_CLOSE | WM_DESTROY => input(|i| i.closed = true),
-            WM_SIZE => input(|i| i.resized = true),
+            WM_SIZE => {
+                if input(|i| {
+                    i.resized = true;
+                    i.held
+                }) {
+                    frame();
+                }
+            }
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+                let held = m == WM_ENTERSIZEMOVE;
+                input(|i| i.held = held);
+                if held {
+                    SetTimer(Some(h), 1, 10, None);
+                } else {
+                    let _ = KillTimer(Some(h), 1);
+                }
+            }
+            WM_TIMER if w.0 == 1 => drop(frame()),
             WM_ERASEBKGND => return LRESULT(1),
             WM_COPYDATA => {
                 if let Some(a) = desktop::received(h, l) {
@@ -196,11 +229,19 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
         if let Some(a) = ask {
             app.asked(a);
         }
+        chrome::set(hwnd, app.store.settings.borderless);
         let mut gpu_accel = app.store.settings.gpu_acceleration;
-        let mut gfx = Gfx::new(hwnd, app.tex_dir(), gpu_accel)?;
-        let mut ui = Ui::new(&gfx.dev)?;
+        let build = |app: &App, accel| -> Result<(Gfx, Ui)> {
+            let gfx = Gfx::new(hwnd, app.tex_dir(), accel)?;
+            let ui = Ui::new(&gfx.dev)?;
+            Ok((gfx, ui))
+        };
+        let mut view = Some(build(&app, gpu_accel)?);
         let mut script = Script::load();
-        let _ = ShowWindow(hwnd, if std::env::var_os("OVERGROVE_MAX").is_some() { SW_SHOWMAXIMIZED } else if script.on() { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if let Some(at) = app.store.settings.window {
+            chrome::put_back(hwnd, at);
+        }
+        let _ = ShowWindow(hwnd, if app.store.settings.maximized || std::env::var_os("OVERGROVE_MAX").is_some() { SW_SHOWMAXIMIZED } else if script.on() { SW_SHOWNOACTIVATE } else { SW_SHOW });
         input(|i| i.resized = true);
 
         let (mut size, mut asleep, mut ready, mut last) = ((0u32, 0u32), false, app.textures, Instant::now());
@@ -211,29 +252,17 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
         let mut tidied = Instant::now();
         let start = Instant::now();
         let (mut touched, mut was) = (Instant::now(), [0.0f32; 2]);
-        loop {
-            let mut m = MSG::default();
-            // A screen reader asks hundreds of small questions, each waiting for the last answer: stay a moment for them.
-            let until = Instant::now() + std::time::Duration::from_millis(if access::on() { 8 } else { 0 });
-            loop {
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
-                if Instant::now() >= until {
-                    break;
-                }
-                MsgWaitForMultipleObjectsEx(None, 1, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            }
+        let mut draw = || -> Result<bool> {
             // While a game runs, the player may have chosen that closing the window only puts it in the tray.
             if input(|i| i.closed) && app.waits_in_tray() {
                 desktop::hide(hwnd);
                 input(|i| i.closed = !desktop::away());
             }
             if input(|i| i.closed || i.quit) || app.quit || script.done {
-                desktop::tidy(hwnd);
-                access::close(hwnd);
-                return Ok(());
+                if !script.on() {
+                    app.remember_window();
+                }
+                return Ok(true);
             }
             if let Some(a) = input(|i| i.asked.take()) {
                 app.asked(a);
@@ -241,12 +270,14 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
             app.tick();
             if app.store.settings.gpu_acceleration != gpu_accel {
                 gpu_accel = app.store.settings.gpu_acceleration;
-                drop(ui);
-                drop(gfx);
-                gfx = Gfx::new(hwnd, app.tex_dir(), gpu_accel)?;
-                ui = Ui::new(&gfx.dev)?;
+                view = None;
+                view = Some(build(&app, gpu_accel)?);
                 input(|i| i.resized = true);
             }
+            if app.store.settings.borderless != chrome::on() {
+                chrome::set(hwnd, app.store.settings.borderless);
+            }
+            let Some((gfx, ui)) = &mut view else { return Ok(true) };
             if tidied.elapsed().as_secs() >= 10 {
                 tidied = Instant::now();
                 win::tidy();
@@ -262,7 +293,7 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 script.step(&mut app, None);
                 MsgWaitForMultipleObjects(None, false, 250, QS_ALLINPUT);
                 last = Instant::now();
-                continue;
+                return Ok(false);
             }
             asleep = false;
             if input(|i| std::mem::take(&mut i.resized)) {
@@ -323,7 +354,7 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 drops = std::mem::take(&mut i.drops);
             });
             if !drops.is_empty() {
-                app.handle_drops(drops, &mut gfx);
+                app.handle_drops(drops, gfx);
             }
             app.scene.size = [size.0 as f32, size.1 as f32];
             if !script.on() {
@@ -339,13 +370,14 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 ui.focus = wants.focus;
             }
             ui.begin(&back, scale)?;
-            app.draw(&mut ui, &mut gfx);
+            app.draw(ui, gfx);
+            chrome::tell(scale, ui.over);
             ui.end()?;
             access::publish(&ui.nodes, ui.focus, app.said(), scale);
             input(|i| (i.hand, i.beam) = (ui.hand, ui.beam));
-            script.step(&mut app, Some((&gfx, &back)));
+            script.step(&mut app, Some((gfx, &back)));
             if let Some(to) = app.card_to.take() {
-                let ok = card(&app, &mut ui, &gfx, &to).is_ok();
+                let ok = card(&app, ui, gfx, &to).is_ok();
                 app.card_done(&to, ok);
             }
             drop(back);
@@ -360,15 +392,40 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
             let r = gfx.swap.Present(every, DXGI_PRESENT(0));
             if r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET {
                 // The graphics driver restarted (an update, a crash): build everything again.
-                drop(ui);
-                drop(gfx);
-                gfx = Gfx::new(hwnd, app.tex_dir(), gpu_accel)?;
-                ui = Ui::new(&gfx.dev)?;
+                view = None;
+                view = Some(build(&app, gpu_accel)?);
                 input(|i| i.resized = true);
             } else if r == DXGI_STATUS_OCCLUDED {
                 std::thread::sleep(std::time::Duration::from_millis(if script.on() { 16 } else { 100 }));
             }
-        }
+            Ok(false)
+        };
+        let draw: *mut (dyn FnMut() -> Result<bool> + '_) = &mut draw;
+        // Taken back below, before anything it borrows is gone.
+        FRAME.set(Some(std::mem::transmute::<*mut (dyn FnMut() -> Result<bool> + '_), *mut Frame>(draw)));
+        let end = loop {
+            let mut m = MSG::default();
+            // A screen reader asks hundreds of small questions, each waiting for the last answer: stay a moment for them.
+            let until = Instant::now() + std::time::Duration::from_millis(if access::on() { 8 } else { 0 });
+            loop {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                if Instant::now() >= until {
+                    break;
+                }
+                MsgWaitForMultipleObjectsEx(None, 1, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+            match frame() {
+                Some(Ok(false)) | None => {}
+                Some(r) => break r.map(|_| ()),
+            }
+        };
+        FRAME.set(None);
+        desktop::tidy(hwnd);
+        access::close(hwnd);
+        end
     }
 }
 

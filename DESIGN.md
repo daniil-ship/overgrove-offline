@@ -17,6 +17,7 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | File | Job |
 |---|---|
 | `src/main.rs` | Window, input, frame pacing, test scripts |
+| `src/chrome.rs` | The borderless window: which part moves, resizes or closes it, and where it was left |
 | `src/app.rs` | Pages, dialogs, what buttons do |
 | `src/ui.rs` | Text, shapes, buttons, fields, keyboard focus (Direct2D) |
 | `src/scene.rs` | Camera, player poses, launch sequence |
@@ -55,11 +56,18 @@ Arguments: `--install` (no window), `--uninstall [--quiet]`, `--portable`. A fil
 - Mods Horizon's library withdraws are switched off, never deleted.
 - NameMC is opened in the player's browser, never read by the launcher.
 
+## The borderless window
+Settings, Appearance, "Borderless window", on by default. The window keeps every style of a normal one; `WM_NCCALCSIZE` only takes the title bar away, and `WM_NCHITTEST` tells Windows which part of the top row is a title bar, a button or an edge. So dragging, snapping, shadows, round corners and the layouts on maximize are Windows' own. Whatever is drawn under the pointer (`Ui::over`) can be clicked, and the rest of the top 64 units moves the window. The buttons have a panel of their own, because islands and rooms of any colour pass behind them.
+
+Windows runs its own loop while a window is moved or resized, so drawing one picture is a function (`frame()`) that a timer also calls from there.
+
 ## Why there are no gaps
 Each block texture has its own layer, so neighbours cannot bleed in. Corners are whole 1/256ths of a block, so touching blocks share them exactly, and a block that has settled is never moved by the animation.
 
 ## Testing
 `../.tools/shoot.sh "wait 3; shot a.png; skins; wait 2; shot b.png; quit"` runs the launcher on a hidden Windows desktop, so nothing appears on screen. Use low priority and one heavy job at a time.
+
+`../.tools/wintest.sh <home folder>` asks a real window about its edges and buttons, maximizes, minimizes, moves and reopens it.
 
 `../.tools/uia.ps1` presses buttons by name, the way a screen reader does.
 

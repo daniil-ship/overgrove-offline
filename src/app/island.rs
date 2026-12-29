@@ -408,7 +408,7 @@ impl App {
         let Some(mut ed) = self.island_editor.take() else { return };
 
         let pw = (w * 0.34).clamp(340.0, 440.0);
-        let p = r(w - 24.0 - pw, 24.0, pw, h - 48.0);
+        let p = r(w - 24.0 - pw, 24.0 + 1.5 * up(), pw, h - 48.0 - 1.5 * up());
         let stage_cx = (w - pw - 24.0) / 2.0;
 
         // Bottom-left recent materials hotbar + hint

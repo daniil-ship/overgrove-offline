@@ -1,5 +1,5 @@
 //! The pages, and what the buttons do.
-use crate::{desktop, gfx::Gfx, life::Fall, modrinth::{Item, Place}, scene::*, tex, ui::*, win};
+use crate::{chrome, desktop, gfx::Gfx, life::Fall, modrinth::{Item, Place}, scene::*, tex, ui::*, win};
 use overgrove_core::*;
 use std::{
     collections::HashMap,
@@ -22,6 +22,11 @@ pub mod recap;
 mod settings;
 mod welcome;
 use looks::*;
+
+/// How much higher everything sits without Windows' title bar.
+fn up() -> f32 {
+    if chrome::on() { 20.0 } else { 0.0 }
+}
 pub use mods::place_of;
 
 const PLACES: [(&str, &str); 6] = [("forest", "Forest"), ("cherry", "Cherry"), ("snow", "Snow"), ("desert", "Desert"), ("reef", "Ocean"), ("deep", "Deep dark")];
@@ -148,6 +153,8 @@ pub struct App {
     report_log: String,
     with_log: bool,
     newer: Option<crate::update::Newer>,
+    /// For the test script: the window button to show as pointed at.
+    window_button: u32,
     outfits: Vec<Outfit>,
     rail: Rail,
     /// The Downloads folder being watched for a new skin, what was in it, since when, and the last look.
@@ -244,7 +251,7 @@ impl App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
             textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
-            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
+            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
             default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
             store,
         };
@@ -930,8 +937,24 @@ impl App {
         self.sheet_fresh = true;
     }
 
+    /// The window closes: it opens here next time.
+    pub fn remember_window(&mut self) {
+        let Some((at, big)) = chrome::place(self.hwnd).filter(|_| self.welcome.is_none()) else { return };
+        let s = &mut self.store.settings;
+        if (s.window, s.maximized) != (Some(at), big) {
+            (s.window, s.maximized) = (Some(at), big);
+            self.save();
+        }
+    }
+
     /* ---------- drawing ---------- */
     pub fn draw(&mut self, u: &mut Ui, g: &mut Gfx) {
+        self.pages(u, g);
+        if chrome::on() {
+            self.window_buttons(u);
+        }
+    }
+    fn pages(&mut self, u: &mut Ui, g: &mut Gfx) {
         let [w, _] = u.size;
         if u.press.is_some() || u.rpress.is_some() || u.wheel != 0.0 || !u.keys.is_empty() {
             self.last_input = Instant::now();
@@ -1013,7 +1036,7 @@ impl App {
             let t = if self.fetching && self.fetched > 0.0 { format!("Fetching Minecraft's textures from Mojang, {:.0}%", self.fetched * 100.0) } else { t };
             let bw = if self.fetching { 0.0 } else { u.button_width("Try again", false, false) + 8.0 };
             let tw = u.measure(&t, 15.0, false).min(w * 0.6);
-            let b = r((w - tw - bw) / 2.0 - 20.0, 92.0, tw + bw + 40.0, 48.0);
+            let b = r((w - tw - bw) / 2.0 - 20.0, 92.0 - up(), tw + bw + 40.0, 48.0);
             u.panel(b, 16.0);
             u.text(&t, b.x + 20.0, b.y + 15.0, tw + 1.0, 15.0, false, u.theme.ink);
             if bw > 0.0 && u.button("fetch again", r(b.x + b.w - bw - 4.0, b.y + 5.0, bw, 38.0), Kind::Quiet, None, "Try again", "", true) {
@@ -1062,9 +1085,34 @@ impl App {
         }
     }
 
+    /// Minimize, maximize and close. Windows handles the mouse on them, so the layouts of Windows 11 open on maximize.
+    fn window_buttons(&mut self, u: &mut Ui) {
+        let (t, w) = (u.theme, u.size[0]);
+        let [bw, bh] = chrome::BUTTON;
+        (u.alpha, u.live) = (1.0, true);
+        u.panel(r(w - 3.0 * bw, -16.0, 3.0 * bw + 16.0, bh + 16.0), 14.0);
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == self.hwnd;
+        let (at, held) = if self.window_button != 0 { (self.window_button, false) } else { chrome::pointed(self.hwnd) };
+        for (i, (part, name)) in chrome::BUTTONS.into_iter().enumerate() {
+            let b = r(w - (3 - i) as f32 * bw, 0.0, bw, bh);
+            let (hover, last) = (at == part, i == 2);
+            if hover {
+                u.fill(r(b.x + 3.0, 3.0, bw - 6.0, bh - 6.0), 9.0, if last { hex(if held { 0xA3261A } else { 0xC93425 }) } else if held { t.hover } else { t.sunk });
+            }
+            let big = i == 1 && chrome::zoomed(self.hwnd);
+            let icon = if last { "win close" } else if big { "win back" } else if i == 1 { "win max" } else { "win min" };
+            u.icon(icon, b.x + (bw - 20.0) / 2.0, (bh - 20.0) / 2.0, 20.0, if hover && last { [1.0; 4] } else if hover || front { t.ink } else { t.soft });
+            if u.outer(if big { "Restore" } else { name }, b) {
+                chrome::press(self.hwnd, part);
+            }
+        }
+    }
     fn bar(&mut self, u: &mut Ui, g: &Gfx) {
         let t = u.theme;
         let w = u.size[0];
+        let up = up();
+        // The window's own buttons have the corner.
+        let end = w - if chrome::on() { 3.0 * chrome::BUTTON[0] + 12.0 } else { 28.0 };
         // White on the dark wood of the dressing room.
         let k = self.scene.room();
         let ink = [0, 1, 2, 3].map(|i| t.ink[i] + (1.0 - t.ink[i]) * k);
@@ -1073,7 +1121,7 @@ impl App {
         let widths = names.map(|n| u.measure(n.1, 16.0, true) + 36.0);
         let total: f32 = widths.iter().sum::<f32>() + 12.0;
         let left = (w - total) / 2.0;
-        u.icon("mark", 28.0, 35.0, 34.0, ink);
+        u.icon("mark", 28.0, 35.0 - up, 34.0, ink);
         if w > 900.0 {
             let mut vx = 74.0 + u.measure("Overgrove", 24.0, true) + 10.0;
             let label = self.newer.as_ref().map(|n| format!("Update v{}", n.version)).unwrap_or_default();
@@ -1082,16 +1130,16 @@ impl App {
             if self.newer.is_some() && vx + uw > left - 12.0 {
                 vx = 74.0;
             } else {
-                u.text("Overgrove", 74.0, 37.0, 200.0, 24.0, true, ink);
+                u.text("Overgrove", 74.0, 37.0 - up, 200.0, 24.0, true, ink);
             }
             if let Some(n) = self.newer.clone() {
-                if u.button("top update", r(vx, 34.0, uw, 36.0), Kind::Primary, None, &label, "Download and install update now", !self.busy("update")) {
+                if u.button("top update", r(vx, 34.0 - up, uw, 36.0), Kind::Primary, None, &label, "Download and install update now", !self.busy("update")) {
                     self.update_now(n);
                 }
             } else {
                 let ver = format!("v{}", crate::config::VERSION);
                 let vw = u.measure(&ver, 12.5, true) + 16.0;
-                let vb = r(vx, 39.0, vw, 26.0);
+                let vb = r(vx, 39.0 - up, vw, 26.0);
                 let vk = id("top version");
                 let (hover, _, chosen) = u.hit(vk, vb);
                 if hover {
@@ -1107,14 +1155,14 @@ impl App {
                 }
             }
         }
-        u.panel(r(left, 28.0, total, 48.0), 16.0);
+        u.panel(r(left, 28.0 - up, total, 48.0), 16.0);
         let at = names.iter().position(|n| n.0 == self.scene.page).unwrap_or(0);
         let px = u.ease(id("tab x"), widths[..at].iter().sum());
         let pw = u.ease(id("tab w"), widths[at]);
-        u.fill(r(left + 6.0 + px, 34.0, pw, 36.0), 11.0, t.sunk);
+        u.fill(r(left + 6.0 + px, 34.0 - up, pw, 36.0), 11.0, t.sunk);
         let mut x = left + 6.0;
         for (i, (p, n)) in names.iter().enumerate() {
-            let b = r(x, 34.0, widths[i], 36.0);
+            let b = r(x, 34.0 - up, widths[i], 36.0);
             let k = id(n);
             let (hover, _, chosen) = u.hit(k, b);
             u.centred(n, b, 16.0, true, if hover || i == at { t.ink } else { t.soft });
@@ -1124,12 +1172,12 @@ impl App {
             }
             x += widths[i];
         }
-        u.panel(r(w - 76.0, 28.0, 48.0, 48.0), 16.0);
-        if u.button("settings", r(w - 72.0, 32.0, 40.0, 40.0), Kind::Ghost, Some("gear"), "", "Settings", true) {
+        u.panel(r(end - 48.0, 28.0 - up, 48.0, 48.0), 16.0);
+        if u.button("settings", r(end - 44.0, 32.0 - up, 40.0, 40.0), Kind::Ghost, Some("gear"), "", "Settings", true) {
             self.open(Sheet::Settings);
         }
         // Account button: shows the player's face (or a user icon before textures load) and opens Accounts.
-        let b = r(w - 132.0, 28.0, 48.0, 48.0);
+        let b = r(end - 104.0, 28.0 - up, 48.0, 48.0);
         u.panel(b, 16.0);
         let k = id("face");
         let (hover, _, chosen) = u.hit(k, b);
@@ -1347,7 +1395,7 @@ impl App {
     fn instances(&mut self, u: &mut Ui, g: &mut Gfx) {
         let t = u.theme;
         let [w, h] = u.size;
-        let p = r(28.0, 96.0, (w * 0.4).min(440.0), h - 124.0);
+        let p = r(28.0, 96.0 - up(), (w * 0.4).min(440.0), h - 124.0 + up());
         u.panel(p, 28.0);
         let nw = u.button_width("New", true, false);
         u.field("find", r(p.x + 20.0, p.y + 20.0, p.w - 50.0 - nw, 44.0), &mut self.find, "Search name, version, loader, group", Some("search"));
@@ -1436,7 +1484,7 @@ impl App {
 
         let Some(i) = self.current().cloned() else { return };
         if self.manage.tab.is_some() {
-            self.manage(u, r(p.x + p.w + 12.0, 96.0, w - p.x - p.w - 40.0, h - 124.0), &i);
+            self.manage(u, r(p.x + p.w + 12.0, p.y, w - p.x - p.w - 40.0, p.h), &i);
             return;
         }
         let iw = (w - p.w - 84.0).min(640.0);
@@ -1719,7 +1767,8 @@ impl App {
         let [w, h] = u.size;
         (u.alpha, u.live) = (a, on && self.menu.is_none());
         u.fill(r(0.0, 0.0, w, h), 0.0, [0.03, 0.05, 0.08, 0.38]);
-        u.over = true;
+        // The top row still moves the window.
+        u.over |= !chrome::on() || u.mouse[1] > chrome::ROW;
         let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Console(..) | Sheet::Import | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) => (h - 60.0).min(560.0), Sheet::Hunt => 380.0, Sheet::Recap => (h - 60.0).min(72.0 + recap::CARD[1] + 92.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
         let pw = match s { Sheet::Console(..) => 640.0, Sheet::New | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) | Sheet::Hunt | Sheet::Recap => 540.0, _ => 480.0f32 }.min(w - 40.0);
         let p = r((w - pw) / 2.0, (h - ph) / 2.0 + 12.0 * (1.0 - a), pw, ph);
@@ -1954,6 +2003,9 @@ impl App {
             "browse" => self.go(Page::Browse),
             "find" => self.browse.text.set(b),
             "update" => if let Some(n) = self.newer.clone() { self.update_now(n) },
+            "borderless" => self.store.settings.borderless = b != "off",
+            "button" => self.window_button = b.parse().unwrap_or(0),
+            "remember" => self.remember_window(),
             "packs" => self.kind(crate::modrinth::Kind::ModPack),
             "kind" => self.kind(crate::modrinth::Kind::ALL[b.parse::<usize>().unwrap_or(0) % 5]),
             "detail" => self.first_detail(b.parse().unwrap_or(0)),
@@ -2002,7 +2054,12 @@ impl App {
             "mcto" => self.open(Sheet::Version(b.into())),
             "list" => self.open(Sheet::List(b.parse().ok())),
             "changes" => if let Some(i) = self.items.iter().find(|i| i.newer.is_some()).cloned() { self.show_changes(&i) },
-            "settings" => self.open(Sheet::Settings),
+            "settings" => {
+                if b == "look" {
+                    self.part = settings::Part::Appearance;
+                }
+                self.open(Sheet::Settings);
+            }
             "accounts" => self.open(Sheet::Accounts),
             "server" => self.open(Sheet::Server(None)),
             "close" => (self.sheet, self.note) = (None, None),
