@@ -2,7 +2,15 @@
 
 # Overgrove
 
-A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 MB, around 100 MB of memory, written in Rust. Your instances live on floating islands with animals and weather, downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
+A small, fast Minecraft: Java Edition launcher for Windows. One file under 8 MB, around 100 MB of memory, written in Rust.
+
+Your instances live on floating islands with animals and weather, which you can rebuild block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
+
+[**Download for Windows**](https://github.com/zourfr/overgrove/releases/latest)
+
+[![Watch the Overgrove trailer on YouTube](https://i.ytimg.com/vi/2oY5inqQON8/maxresdefault.jpg)](https://youtu.be/2oY5inqQON8)
+
+[Watch the trailer](https://youtu.be/2oY5inqQON8)
 
 ![The home page](docs/home.png)
 
@@ -25,11 +33,11 @@ A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 
 
 ## Install
 
-Download `Overgrove.exe` from the releases page and open it. It installs itself for your Windows user, without administrator rights, and fetches Minecraft's textures from Mojang while it does.
+Download `Overgrove.exe` from the [releases page](https://github.com/zourfr/overgrove/releases/latest) and open it. It installs itself for your Windows user, without administrator rights, and fetches Minecraft's textures from Mojang while it does.
 
 The file isn't signed yet, so Windows may say it doesn't know the publisher. To run it without installing, choose "Just run it", or put an empty file named `portable` beside it.
 
-Overgrove is removed from Windows' list of apps. Your worlds and instances stay in `%APPDATA%\Overgrove`.
+To remove Overgrove, uninstall it in Windows' list of apps. Your worlds and instances stay in `%APPDATA%\Overgrove`.
 
 ## Accounts
 
