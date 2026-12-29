@@ -5,5 +5,5 @@ pub const MICROSOFT_APP: &str = match option_env!("OVERGROVE_MICROSOFT_APP") { S
 /// Discord application ID, for the "Playing" status.
 pub const DISCORD_APP: &str = "1586774654935105689";
 /// "owner/name" on GitHub. While this is empty, there are no updates, and bug reports are copied instead of opened.
-pub const REPOSITORY: &str = match option_env!("OVERGROVE_REPOSITORY") { Some(v) => v, None => "zourfr/overgrove" };
+pub const REPOSITORY: &str = match option_env!("OVERGROVE_REPOSITORY") { Some(v) => v, None => "daniil-ship/overgrove-offline" };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
