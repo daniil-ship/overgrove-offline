@@ -22,28 +22,12 @@ pub struct Backup {
     made: SystemTime,
     size: u64,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum GalleryView {
-    #[default]
-    Screenshots,
-    ResourcePacks,
-}
-#[derive(Clone)]
-pub struct PackEntry {
-    pub file: PathBuf,
-    pub name: String,
-    pub description: String,
-    pub icon: Option<crate::tex::Image>,
-    pub enabled: bool,
-}
 #[derive(Default)]
 pub struct Manage {
     pub tab: Option<Tab>,
     of: String,
     worlds: Option<(Vec<World>, Vec<Backup>)>,
     shots: Option<Vec<PathBuf>>,
-    packs: Option<Vec<PackEntry>>,
-    gallery: GalleryView,
     log: Option<Vec<String>>,
     crashes: Option<Vec<(PathBuf, SystemTime)>>,
     javas: Option<Vec<JavaRuntime>>,
@@ -69,50 +53,6 @@ pub fn megabytes(n: u64) -> String {
 pub fn format_playtime(secs: u64) -> String {
     let mins = secs / 60;
     if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") }
-}
-fn strip_mc_codes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '§' {
-            let _ = chars.next();
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-fn read_pack_meta(path: &Path) -> (String, Option<crate::tex::Image>) {
-    let mut desc = String::new();
-    let mut icon = None;
-    if path.is_dir() {
-        if let Ok(text) = fs::read_to_string(path.join("pack.mcmeta")) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                desc = v["pack"]["description"].as_str().unwrap_or("").to_string();
-            }
-        }
-        if let Ok(bytes) = fs::read(path.join("pack.png")) {
-            icon = crate::net::picture(&bytes, 128);
-        }
-    } else if let Ok(file) = fs::File::open(path) {
-        if let Ok(mut z) = zip::ZipArchive::new(io::BufReader::new(file)) {
-            if let Ok(mut entry) = z.by_name("pack.mcmeta") {
-                let mut text = String::new();
-                if io::Read::read_to_string(&mut entry, &mut text).is_ok() {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                        desc = v["pack"]["description"].as_str().unwrap_or("").to_string();
-                    }
-                }
-            }
-            if let Ok(mut entry) = z.by_name("pack.png") {
-                let mut bytes = Vec::new();
-                if io::Read::read_to_end(&mut entry, &mut bytes).is_ok() {
-                    icon = crate::net::picture(&bytes, 128);
-                }
-            }
-        }
-    }
-    (strip_mc_codes(&desc).replace('\n', " "), icon)
 }
 fn folder_size(p: &Path) -> u64 {
     fs::read_dir(p).into_iter().flatten().flatten().map(|e| match e.file_type() {
@@ -235,26 +175,6 @@ impl App {
                         s.into_iter().map(|s| s.1).collect()
                     },
                     |a, s| a.manage.shots = Some(s),
-                );
-                let rp_dir = game.join("resourcepacks");
-                self.later(
-                    move || {
-                        let mut list = Vec::new();
-                        for e in fs::read_dir(rp_dir).into_iter().flatten().flatten() {
-                            let p = e.path();
-                            let raw_name = e.file_name().to_string_lossy().into_owned();
-                            let (plain, enabled) = raw_name.strip_suffix(".disabled").map_or((raw_name.as_str(), true), |n| (n, false));
-                            if !p.is_dir() && !plain.ends_with(".zip") {
-                                continue;
-                            }
-                            let (description, icon) = read_pack_meta(&p);
-                            let name = plain.strip_suffix(".zip").unwrap_or(plain).to_string();
-                            list.push(PackEntry { file: p, name, description, icon, enabled });
-                        }
-                        list.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-                        list
-                    },
-                    |a, p| a.manage.packs = Some(p),
                 );
             }
             Tab::Log => {
@@ -380,7 +300,7 @@ impl App {
         let t = u.theme;
         let Some(tab) = self.manage.tab else { return };
         if self.manage.of != i.id {
-            (self.manage.worlds, self.manage.shots, self.manage.packs, self.manage.log, self.manage.crashes, self.manage.javas, self.manage.checked) = (None, None, None, None, None, None, None);
+            (self.manage.worlds, self.manage.shots, self.manage.log, self.manage.crashes, self.manage.javas, self.manage.checked) = (None, None, None, None, None, None);
             self.tab(tab);
         }
         u.panel(c, 28.0);
@@ -567,124 +487,63 @@ impl App {
     fn pictures(&mut self, u: &mut Ui, v: Rect, i: &Instance) {
         let t = u.theme;
         let game = self.store.game_dir(&i.id);
-        let mut bx = v.x + 6.0;
-        for (gv, label) in [(GalleryView::Screenshots, "Screenshots"), (GalleryView::ResourcePacks, "Resource Packs")] {
-            let cw = u.measure(label, 14.0, true) + 22.0;
-            if self.choice(u, label, r(bx, v.y, cw, 36.0), self.manage.gallery == gv) {
-                self.manage.gallery = gv;
-                u.scroll_to("managed", 0.0);
-            }
-            bx += cw + 6.0;
-        }
+        let rw = u.button_width("Refresh", true, false);
         let ow = u.button_width("Open folder", true, false);
-        if u.button("open gallery dir", r(v.x + v.w - 8.0 - ow, v.y, ow, 36.0), Kind::Quiet, Some("folder"), "Open folder", "", true) {
-            let sub = if self.manage.gallery == GalleryView::Screenshots { "screenshots" } else { "resourcepacks" };
-            let dir = game.join(sub);
+        if u.button("refresh shots", r(v.x + v.w - 8.0 - rw, v.y, rw, 36.0), Kind::Quiet, Some("sync"), "Refresh", "", true) {
+            self.tab(Tab::Pictures);
+        }
+        if u.button("open shots dir", r(v.x + v.w - 14.0 - rw - ow, v.y, ow, 36.0), Kind::Quiet, Some("folder"), "Open folder", "", true) {
+            let dir = game.join("screenshots");
             let _ = fs::create_dir_all(&dir);
             win::open(&dir);
         }
+        let Some(shots) = self.manage.shots.clone() else {
+            u.text("Looking for screenshots", v.x + 12.0, v.y + 46.0, v.w, 15.0, false, t.soft);
+            return;
+        };
+        let count_text = match shots.len() {
+            0 => "No screenshots yet".into(),
+            n => count(n as u64, "screenshot").to_string(),
+        };
+        u.text(&count_text, v.x + 12.0, v.y + 10.0, v.w - rw - ow - 36.0, 14.0, false, t.soft);
         let view = r(v.x, v.y + 46.0, v.w, (v.h - 46.0).max(60.0));
-        match self.manage.gallery {
-            GalleryView::Screenshots => {
-                let Some(shots) = self.manage.shots.clone() else {
-                    u.text("Looking for screenshots", view.x + 12.0, view.y + 12.0, view.w, 15.0, false, t.soft);
-                    return;
-                };
-                if shots.is_empty() {
-                    u.block("No screenshots yet. Press F2 while you play and they appear here.", view.x + 12.0, view.y + 12.0, view.w - 24.0, 15.0, false, t.soft);
-                    return;
-                }
-                let cols = (view.w / 230.0).floor().max(2.0);
-                let gw = (view.w - 22.0 - (cols - 1.0) * 10.0) / cols;
-                let gh = gw * 9.0 / 16.0;
-                let off = u.scroll("managed", view, (shots.len() as f32 / cols).ceil() * (gh + 10.0));
-                u.clip_to(Some(view));
-                for (n, s) in shots.iter().enumerate() {
-                    let b = r(view.x + 6.0 + (n as f32 % cols) * (gw + 10.0), view.y + (n as f32 / cols).floor() * (gh + 10.0) - off, gw, gh);
-                    if b.y + gh < view.y || b.y > view.y + view.h {
-                        continue;
-                    }
-                    let key = s.to_string_lossy();
-                    self.picture(u, &key, 420, b, 13.0);
-                    let k = id(&key);
-                    let (hover, _, chosen) = u.hit(k, b);
-                    let name = s.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    u.named(k, &format!("Screenshot {name}"));
-                    u.focus_ring(k, b, 13.0);
-                    let copy_r = r(b.x + b.w - 40.0, b.y + 8.0, 32.0, 32.0);
-                    let open_r = r(b.x + b.w - 76.0, b.y + 8.0, 32.0, 32.0);
-                    if hover || copy_r.has(u.mouse) || open_r.has(u.mouse) {
-                        u.fill(r(b.x, b.y + b.h - 28.0, b.w, 28.0), 10.0, [t.panel[0], t.panel[1], t.panel[2], 0.85]);
-                        u.text(&name, b.x + 10.0, b.y + b.h - 22.0, b.w - 20.0, 12.0, true, t.ink);
-                        if u.button(&format!("copy shot {n}"), copy_r, Kind::Quiet, Some("copy"), "", "Copy image to clipboard", true) {
-                            let ok = win::copy_image(s);
-                            self.say(if ok { format!("Copied {name} to clipboard.") } else { "Could not copy image to clipboard.".into() });
-                        } else if u.button(&format!("open shot {n}"), open_r, Kind::Quiet, Some("folder"), "", "Open file", true) {
-                            win::open(s);
-                        }
-                    } else if chosen {
-                        win::open(s);
-                    }
-                }
-                u.clip_to(None);
+        if shots.is_empty() {
+            u.block("Press F2 while you play and your screenshots appear here.", view.x + 12.0, view.y + 12.0, view.w - 24.0, 15.0, false, t.soft);
+            return;
+        }
+        let cols = (view.w / 230.0).floor().max(2.0);
+        let gw = (view.w - 22.0 - (cols - 1.0) * 10.0) / cols;
+        let gh = gw * 9.0 / 16.0;
+        let off = u.scroll("managed", view, (shots.len() as f32 / cols).ceil() * (gh + 10.0));
+        u.clip_to(Some(view));
+        for (n, s) in shots.iter().enumerate() {
+            let b = r(view.x + 6.0 + (n as f32 % cols) * (gw + 10.0), view.y + (n as f32 / cols).floor() * (gh + 10.0) - off, gw, gh);
+            if b.y + gh < view.y || b.y > view.y + view.h {
+                continue;
             }
-            GalleryView::ResourcePacks => {
-                let Some(packs) = self.manage.packs.clone() else {
-                    u.text("Scanning resource packs", view.x + 12.0, view.y + 12.0, view.w, 15.0, false, t.soft);
-                    return;
-                };
-                if packs.is_empty() {
-                    u.block("No resource packs yet. Add one from Browse or drop a .zip into resourcepacks.", view.x + 12.0, view.y + 12.0, view.w - 24.0, 15.0, false, t.soft);
-                    return;
+            let key = s.to_string_lossy();
+            self.picture(u, &key, 420, b, 13.0);
+            let k = id(&key);
+            let (hover, _, chosen) = u.hit(k, b);
+            let name = s.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            u.named(k, &format!("Screenshot {name}"));
+            u.focus_ring(k, b, 13.0);
+            let copy_r = r(b.x + b.w - 40.0, b.y + 8.0, 32.0, 32.0);
+            let open_r = r(b.x + b.w - 76.0, b.y + 8.0, 32.0, 32.0);
+            if hover || copy_r.has(u.mouse) || open_r.has(u.mouse) {
+                u.fill(r(b.x, b.y + b.h - 28.0, b.w, 28.0), 10.0, [t.panel[0], t.panel[1], t.panel[2], 0.85]);
+                u.text(&name, b.x + 10.0, b.y + b.h - 22.0, b.w - 20.0, 12.0, true, t.ink);
+                if u.button(&format!("copy shot {n}"), copy_r, Kind::Quiet, Some("copy"), "", "Copy image to clipboard", true) {
+                    let ok = win::copy_image(s);
+                    self.say(if ok { format!("Copied {name} to clipboard.") } else { "Could not copy image to clipboard.".into() });
+                } else if u.button(&format!("open shot {n}"), open_r, Kind::Quiet, Some("folder"), "", "Open file", true) {
+                    win::open(s);
                 }
-                const ROW: f32 = 66.0;
-                let off = u.scroll("managed", view, packs.len() as f32 * ROW);
-                u.clip_to(Some(view));
-                let mut reload_packs = false;
-                for (n, pk) in packs.iter().enumerate() {
-                    let b = r(view.x, view.y + n as f32 * ROW - off, view.w - 10.0, ROW);
-                    if b.y + ROW < view.y || b.y > view.y + view.h {
-                        continue;
-                    }
-                    let outer = u.alpha;
-                    if !pk.enabled {
-                        u.alpha *= 0.55;
-                    }
-                    let icon_r = r(b.x + 12.0, b.y + 9.0, 48.0, 48.0);
-                    if let Some(img) = &pk.icon {
-                        let key = format!("rp icon {}", pk.file.display());
-                        let img = img.clone();
-                        u.picture(&key, || Some(img), r(0.0, 0.0, 128.0, 128.0), [icon_r.x, icon_r.y], [icon_r.w, 0.0], [0.0, icon_r.h], 10.0);
-                    } else {
-                        u.fill(icon_r, 10.0, t.sunk);
-                    }
-                    u.text(&pk.name, b.x + 72.0, b.y + 12.0, b.w - 170.0, 15.0, true, t.ink);
-                    let desc = if pk.description.is_empty() { if pk.enabled { "Enabled" } else { "Disabled" } } else { &pk.description };
-                    u.text(desc, b.x + 72.0, b.y + 34.0, b.w - 170.0, 13.0, false, t.soft);
-                    u.alpha = outer;
-                    if u.switch(&format!("rp on {n}"), r(b.x + b.w - 82.0, b.y + 11.0, 70.0, 44.0), "", "", pk.enabled) {
-                        let from = &pk.file;
-                        let to = if pk.enabled {
-                            let mut os = from.as_os_str().to_owned();
-                            os.push(".disabled");
-                            PathBuf::from(os)
-                        } else {
-                            let s = from.to_string_lossy();
-                            PathBuf::from(s.strip_suffix(".disabled").unwrap_or(&s))
-                        };
-                        if let Err(e) = fs::rename(from, to) {
-                            self.say(format!("Couldn't toggle {}: {e}. Close the game first.", pk.name));
-                        } else {
-                            reload_packs = true;
-                        }
-                    }
-                }
-                u.clip_to(None);
-                if reload_packs {
-                    self.tab(Tab::Pictures);
-                }
+            } else if chosen {
+                win::open(s);
             }
         }
+        u.clip_to(None);
     }
 
     fn log(&mut self, u: &mut Ui, v: Rect, i: &Instance) {

@@ -996,14 +996,8 @@ impl App {
             if u.button("home folder", b.grow(-5.0), Kind::Ghost, Some("folder"), "", "Open folder", true) {
                 self.folder(&i.id);
             }
-            let sb = r(130.0 + bw, y, 64.0, 64.0);
-            u.panel(sb, 18.0);
-            if u.button("home shots", sb.grow(-5.0), Kind::Ghost, Some("paint"), "", "Screenshots & Resource Packs", true) {
-                self.go(Page::Instances);
-                self.tab(manage::Tab::Pictures);
-            }
             if !servers.is_empty() {
-                let b = r(202.0 + bw, y, 64.0, 64.0);
+                let b = r(130.0 + bw, y, 64.0, 64.0);
                 u.panel(b, 18.0);
                 if u.button("more server", b.grow(-5.0), Kind::Ghost, Some("plus"), "", "Add a server", true) {
                     self.open(Sheet::Server(None));
