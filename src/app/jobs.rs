@@ -14,15 +14,21 @@ pub type Tick<'a> = &'a (dyn Fn(&str, f32) -> bool + Sync);
 
 pub struct JobState {
     now: Mutex<(String, f32)>,
+    pub(super) steps: Steps,
     stop: AtomicBool,
 }
 pub struct Job {
     id: u64,
     pub key: String,
     pub title: String,
+    /// It ends in a new instance, which the scene shows.
+    pub makes: bool,
     state: Arc<JobState>,
 }
 impl Job {
+    pub(super) fn is(&self, state: &Arc<JobState>) -> bool {
+        Arc::ptr_eq(&self.state, state)
+    }
     pub fn now(&self) -> (String, f32) {
         self.state.now.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -52,16 +58,22 @@ impl App {
         }
         self.jobs.count += 1;
         let id = self.jobs.count;
-        let state = Arc::new(JobState { now: Mutex::new(("Waiting".into(), 0.0)), stop: AtomicBool::new(false) });
-        self.jobs.list.push(Job { id, key: key.into(), title: title.into(), state: state.clone() });
+        let state = Arc::new(JobState { now: Mutex::new(("Waiting".into(), 0.0)), steps: Default::default(), stop: AtomicBool::new(false) });
+        self.jobs.list.push(Job { id, key: key.into(), title: title.into(), makes: false, state: state.clone() });
         let tx = self.tx.clone();
         let task: Task = Box::new(move || {
             let tick = |t: &str, p: f32| {
+                step(&state.steps, t);
                 *state.now.lock().unwrap_or_else(|e| e.into_inner()) = (t.into(), p);
                 !state.stop.load(Relaxed)
             };
             let r = if state.stop.load(Relaxed) { Err(net::CANCELLED.into()) } else { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&tick))).unwrap_or_else(|_| Err("Overgrove hit an internal error. Please report it.".into())) };
             let stopped = state.stop.load(Relaxed);
+            step(&state.steps, match &r {
+                Ok(_) => "Done",
+                Err(_) if stopped => "Cancelled",
+                Err(e) => e,
+            });
             let _ = tx.send(News::Do(Box::new(move |a| {
                 a.jobs.list.retain(|j| j.id != id);
                 match r {
@@ -163,15 +175,39 @@ impl App {
         u.fill(b.grow(6.0), 26.0, [t.ink[0], t.ink[1], t.ink[2], 0.10]);
         u.panel(b, 20.0);
         let title = if more > 0 { format!("{title}, {more} more waiting") } else { title };
-        u.text(&title, b.x + 20.0, b.y + 13.0, b.w - 86.0, 15.0, true, t.ink);
-        u.text(&words, b.x + 20.0, b.y + 34.0, b.w - 86.0, 13.0, false, t.soft);
-        u.fill(r(b.x + 20.0, b.y + 59.0, b.w - 86.0, 5.0), 2.5, t.sunk);
+        let lw = u.button_width("Logs", false, false);
+        let tw = b.w - 92.0 - lw;
+        u.text(&title, b.x + 20.0, b.y + 13.0, tw, 15.0, true, t.ink);
+        u.text(&words, b.x + 20.0, b.y + 34.0, tw, 13.0, false, t.soft);
+        u.fill(r(b.x + 20.0, b.y + 59.0, tw, 5.0), 2.5, t.sunk);
         let p = u.ease(id("job bar"), p.clamp(0.0, 1.0)).clamp(0.0, 1.0);
         if p > 0.01 {
-            u.fill(r(b.x + 20.0, b.y + 59.0, (b.w - 86.0) * p, 5.0), 2.5, t.leaf);
+            u.fill(r(b.x + 20.0, b.y + 59.0, tw * p, 5.0), 2.5, t.leaf);
         }
         if u.button("stop job", r(b.x + b.w - 56.0, b.y + 19.0, 40.0, 40.0), Kind::Ghost, Some("close"), "", "Cancel", true) {
             stop.stop.store(true, Relaxed);
         }
+        if u.button("job logs", r(b.x + b.w - 62.0 - lw, b.y + 19.0, lw, 40.0), Kind::Quiet, None, "Logs", "", true) {
+            if let Some((name, job)) = self.jobs.first() {
+                self.watch(name, Watch::Job(job));
+            }
+        }
+    }
+}
+impl Jobs {
+    /// This job ends in a new instance.
+    pub(super) fn makes_instance(&mut self, key: &str) {
+        if let Some(j) = self.list.iter_mut().find(|j| j.key == key) {
+            j.makes = true;
+        }
+    }
+    /// The one that is running.
+    pub(super) fn first(&self) -> Option<(String, Arc<JobState>)> {
+        self.list.first().map(|j| (j.title.clone(), j.state.clone()))
+    }
+}
+impl JobState {
+    pub(super) fn cancel(&self) {
+        self.stop.store(true, Relaxed);
     }
 }

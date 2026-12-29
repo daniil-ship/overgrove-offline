@@ -21,7 +21,7 @@ pub use account::{Account, AccountKind, Accounts, Proof, SignIn, SignInStatus};
 pub use discord::{Discord, Presence};
 pub use dress::Dress;
 pub use java::{JavaRuntime, detect_javas, install_adoptium};
-pub use launch::{horizon_apis, Launch, Phase, Player, Status};
+pub use launch::{horizon_apis, Launch, Phase, Player, Status, Steps, step};
 pub use loaders::{LoaderVersion, loader_versions};
 pub use meta::{VersionInfo, client_jar, versions};
 pub use ping::{Ping, ping};

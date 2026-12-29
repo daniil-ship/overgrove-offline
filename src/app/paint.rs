@@ -291,7 +291,6 @@ impl App {
                 self.stop_editing();
                 self.add_skin(&to);
                 self.trying = Some(key);
-                self.scene.spin();
             }
             Err(e) => self.say(format!("The skin could not be saved: {e}")),
         }

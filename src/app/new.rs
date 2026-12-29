@@ -193,6 +193,7 @@ impl App {
                             s.save_instance(&i)?;
                             Ok(i)
                         }, |a, i| a.welcome_in(i));
+                        self.jobs.makes_instance(&key);
                     }
                 }
                 u.clip_to(None);
@@ -213,12 +214,14 @@ impl App {
     pub(super) fn bring(&mut self, f: PathBuf) {
         let biome = self.free_biome();
         let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        self.job(&f.to_string_lossy().into_owned(), &format!("Opening {name}"), move |tick| {
+        let key = f.to_string_lossy().into_owned();
+        self.job(&key, &format!("Opening {name}"), move |tick| {
             let mut s = Store::open();
             let mut i = import_file(&mut s, &f, tick)?;
             i.biome = biome;
             s.save_instance(&i)?;
             Ok(i)
         }, |a, i| a.welcome_in(i));
+        self.jobs.makes_instance(&key);
     }
 }

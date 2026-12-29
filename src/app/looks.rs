@@ -51,7 +51,6 @@ impl App {
         if self.add_skin(&to) {
             self.trying = Some(to.to_string_lossy().into_owned());
             self.rail = Rail::Skins;
-            self.scene.spin();
         } else {
             let _ = std::fs::remove_file(&to);
             self.say("That picture isn't a Minecraft skin. A skin is a PNG of 64 by 64 or 64 by 32 pixels.");
@@ -300,7 +299,6 @@ impl App {
             }
         } else if let Some(k) = pick {
             self.trying = Some(k);
-            self.scene.spin();
         }
     }
     fn skin_foot(&mut self, u: &mut Ui, p: Rect) {
@@ -356,7 +354,6 @@ impl App {
             }
             if chosen {
                 if self.skins.iter().any(|s| s.key == o.skin) {
-                    self.scene.spin();
                     self.wear(&o.skin, Some(o.cape.clone()));
                 } else {
                     self.say("This outfit's skin is no longer here.");

@@ -1,32 +1,18 @@
-## Your island is alive
+## A room for your skins
 
-- **Weather and seasons.** Snow on cold islands, petals under cherry trees, showers now and then, and snow on green islands in winter.
-- **Animals.** Cows, pigs, sheep, chickens and turtles walk about on your island, with Minecraft's own textures.
-- **Your time in Minecraft.** Hours, favourite instance, streaks and half a year of days on one card you can save or copy.
-- The ground is back under your player on the Skins page.
+- **Wardrobe room.** Skins has its own room now, so whatever you build on your island can't get in the way of your player.
+- **The curtain.** It drops, your skin changes behind it, and it opens again.
 
-## Your mods, safely
+## Installing looks different from playing
 
-- **What's new:** read what changed in a mod before you update it.
-- **Earlier setups:** Overgrove remembers your mods from before each update. One click goes back.
-- **Find the broken mod:** Overgrove switches half of your mods off, you say whether the game broke, and a few starts later you know which one it is.
-- **Lists:** switch a group of mods on or off together.
-- **Change Minecraft version:** see which mods are ready first, then change the instance or make a copy on the new version. "Back it up first" keeps a full copy with its worlds.
-- **Share by code:** a friend pastes your code and gets the same mods and settings.
+- **Minecart delivery.** While an instance is downloaded, a minecart brings blocks that stack up with the real progress.
+- **The portal is for playing.** It is built when everything is installed and the game opens.
 
-## Closer to hand
+## Logs, live
 
-- Right-click Overgrove in the taskbar for your recent instances, worlds and servers.
-- Put any instance on your desktop as a shortcut.
-- While you play, Overgrove can wait by the clock with its window closed. Choose it in Settings, Game.
-- Your Realms are on Home, ready to join.
-- Five text sizes, in Settings, Appearance.
+- A **Logs** button sits next to Cancel and Back. It shows every step as it happens, then what the game writes, with errors in red.
 
-## Horizon
+## Fixed
 
-- Asks Horizon itself which mods it can load.
-- Switches off mods that Horizon's library has withdrawn, and says why.
-- Finds mods that older versions of Overgrove put in the wrong folder.
-- Removes old Horizon builds, about 300 MB each, and keeps one spare.
-
-Updating a mod that was switched off no longer switches it on.
+- Overgrove could crash on start when a custom island was made for another biome than its instance has now.
+- A custom island could lose its look after new textures arrived.

@@ -209,6 +209,7 @@ impl App {
                 },
                 |a, i| a.welcome_in(i),
             );
+            self.jobs.makes_instance(project);
             return;
         }
         let Some(i) = self.current().cloned() else {

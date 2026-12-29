@@ -97,6 +97,29 @@ impl Mesh {
         m.quad([[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]], 2, 0, uv, FULL, [1.0; 2]);
         m
     }
+    /// One fold of the wardrobe's curtain, half a block wide, hanging three blocks down from where it is put.
+    pub fn cloth(layer: u16) -> Mesh {
+        let mut m = Mesh::default();
+        for y in 1..=3 {
+            m.cuboid([0.0, -y as f32, 0.0], [0.0; 3], [8.0, 16.0, 2.0], layer, [0, 0, 8, 16], [0, 0, 8, 2]);
+        }
+        m
+    }
+    /// A length of track along x on a thin wooden deck, so it also holds where there is no ground.
+    pub fn track(deck: u16, rail: u16) -> Mesh {
+        let mut m = Mesh::default();
+        m.cuboid([-0.5, 0.0, -0.5], [0.0; 3], [16.0, 1.0, 16.0], deck, [0, 0, 16, 1], [0, 0, 16, 16]);
+        let h = 0.09;
+        m.quad([[0.5, h, 0.5], [0.5, h, -0.5], [-0.5, h, -0.5], [-0.5, h, 0.5]], 0, rail, [0, 0, 16, 16], FULL, [1.0; 2]);
+        m
+    }
+    /// The game's minecart in its own pixels: a wall and the floor.
+    pub fn cart() -> [Mesh; 2] {
+        let [mut wall, mut floor] = [Mesh::default(), Mesh::default()];
+        wall.shell([0, 0], [-8.0, 0.0, -1.0], [16, 8, 2], 0.0);
+        floor.shell([0, 10], [-10.0, -8.0, -1.0], [20, 16, 2], 0.0);
+        [wall, floor]
+    }
     /// The game's own cloud map. One unit is one cloud cell.
     pub fn clouds(on: impl Fn(i32, i32) -> bool) -> Mesh {
         let mut m = Mesh::default();
@@ -869,8 +892,6 @@ pub struct Island {
     pub land: Mesh,
     pub water: Mesh,
     pub falls: Mesh,
-    /// What stays under the player's feet in the wardrobe: closed on every side.
-    pub patch: Mesh,
     pub ground: Ground,
 }
 /// How high an animal stands on each block, where it can.
@@ -890,10 +911,45 @@ impl Ground {
 }
 
 pub fn island(biome: &str, tiles: &mut Tiles) -> Island {
-    island_with_edits(biome, &[], false, None, tiles)
+    island_with_edits(biome, &[], false, tiles)
+}
+/// The dressing room behind the Skins page, the player standing at its middle. It is the same whatever the island is made of.
+pub fn room(tiles: &mut Tiles) -> Mesh {
+    let mut blocks = vec![];
+    let mut put = |x, y, z, block: &str| blocks.push(IslandEdit { x, y, z, block: block.into() });
+    for x in -3i32..=3 {
+        for z in -4i32..=4 {
+            put(x, -1, z, if x.abs() < 2 && z.abs() < 2 { "green_wool" } else { "oak_planks" });
+        }
+        for y in 0..5 {
+            put(x, y, -4, match (x.abs(), y) {
+                (3, _) => "stripped_spruce_log",
+                (_, 4) => "dark_oak_planks",
+                (1 | 2, 0) => "barrel",
+                (1 | 2, _) => "chiseled_bookshelf_occupied",
+                _ => "spruce_planks",
+            });
+        }
+    }
+    for x in [-3, 3] {
+        for z in -3..=1 {
+            for y in 0..5 {
+                put(x, y, z, if z == 1 { "stripped_spruce_log" } else if y == 4 { "dark_oak_planks" } else { "spruce_planks" });
+            }
+        }
+    }
+    // The rail the curtain hangs from.
+    for x in -2..=2 {
+        put(x, 3, 1, "dark_oak_planks");
+    }
+    for x in [-2, 2] {
+        put(x, 0, -3, "barrel");
+        put(x, 1, -3, "lantern");
+    }
+    island_with_edits("", &blocks, true, tiles).land
 }
 
-pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, spawn: Option<[i32; 3]>, tiles: &mut Tiles) -> Island {
+pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles: &mut Tiles) -> Island {
     let mut w = if replace { World::empty() } else { generate(biome) };
     apply_edits(&mut w, edits);
     let mut out = Island { ground: Ground::of(&w), ..Default::default() };
@@ -905,51 +961,6 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, spawn
     let tile = |id: u8, fi: usize| layers[id as usize][fi.min(2)];
     const ALL: [u8; 4] = [0, 0, 16, 16];
 
-    let [px, py, pz] = spawn.unwrap_or([0, -1, 0]);
-    for dx in -1i32..=1 {
-        for dz in -1i32..=1 {
-            let (x, z) = (px + dx, pz + dz);
-            let low = py + 1 + if dx != 0 || dz != 0 { -1 - (hash(dx, 4, dz) * 2.2) as i32 } else { -4 };
-            for y in low..=py {
-                if !w.solid(x, y, z) {
-                    continue;
-                }
-                let id = w.at(x, y, z);
-                out.patch.centre = [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
-                for (fi, f) in FACES.iter().enumerate() {
-                    // Skip faces hidden between two solid blocks of the patch: they would only fight for the same pixels.
-                    let n = [x + f.0[0], y + f.0[1], z + f.0[2]];
-                    let (ndx, ndz) = (n[0] - px, n[2] - pz);
-                    let nlow = py + 1 + if ndx != 0 || ndz != 0 { -1 - (hash(ndx, 4, ndz) * 2.2) as i32 } else { -4 };
-                    let hidden = ndx.abs() <= 1 && ndz.abs() <= 1 && n[1] <= py && n[1] >= nlow && w.solid(n[0], n[1], n[2]);
-                    if !hidden {
-                        out.patch.quad(f.1.map(|c| [(x + c[0]) as f32, (y + c[1]) as f32, (z + c[2]) as f32]), fi, tile(id, fi), ALL, FULL, [1.0; 2]);
-                    }
-                }
-            }
-        }
-    }
-    if out.patch.v.is_empty() {
-        let fallback_id = palette_block(&mut w, "grass_block");
-        let fallback_tiles = {
-            let t = &w.types[fallback_id as usize];
-            let side = if t.side.ends_with("_post") { &t.top } else { &t.side };
-            [tiles.id(&t.top), tiles.id(&t.bottom), tiles.id(side)]
-        };
-        for dx in -1i32..=1 {
-            for dz in -1i32..=1 {
-                let (x, y, z) = (px + dx, py, pz + dz);
-                out.patch.centre = [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
-                for (fi, f) in FACES.iter().enumerate() {
-                    let (ndx, ndz) = (dx + f.0[0], dz + f.0[2]);
-                    let hidden = f.0[1] == 0 && ndx.abs() <= 1 && ndz.abs() <= 1;
-                    if !hidden {
-                        out.patch.quad(f.1.map(|c| [(x + c[0]) as f32, (y + c[1]) as f32, (z + c[2]) as f32]), fi, fallback_tiles[fi.min(2)], ALL, FULL, [1.0; 2]);
-                    }
-                }
-            }
-        }
-    }
     // Long ribbons of water that fade out as they fall.
     for [x, z, dx, dz] in &w.falls {
         out.falls.centre = [*x as f32 + 0.5, -0.5, *z as f32 + 0.5];
@@ -1146,6 +1157,5 @@ mod tests {
         assert_eq!(decoded.spawn, f.spawn);
         assert_eq!(decoded.edits, f.edits);
 
-        assert!(!island_with_edits("forest", &f.edits, true, Some([2, 0, 2]), &mut Tiles::default()).patch.v.is_empty());
     }
 }

@@ -40,6 +40,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Preparing,
+    /// Files are missing and on their way.
+    Installing,
     /// The process started, no window yet.
     Starting,
     /// The game window is visible.
@@ -77,8 +79,22 @@ impl std::fmt::Debug for Player {
     }
 }
 
+/// What has been done so far, one line for each step. Whoever shows it may outlive the work.
+pub type Steps = Arc<Mutex<Vec<String>>>;
+
+/// Notes a step. The same step further along ("Downloading Java, 3 of 40 MB") takes the place of its last line.
+pub fn step(to: &Steps, text: &str) {
+    let name = |t: &str| t.split(", ").next().map(str::to_owned);
+    let mut all = lock(to);
+    match all.last_mut() {
+        Some(last) if name(last) == name(text) => text.clone_into(last),
+        _ => all.push(text.into()),
+    }
+}
+
 struct Shared {
     status: Mutex<Status>,
+    steps: Steps,
     cancel: AtomicBool,
     playing_since: Mutex<Option<Instant>>,
     played: AtomicU64,
@@ -93,6 +109,7 @@ impl Shared {
         }
         s.phase = phase;
         s.text = text.into();
+        step(&self.steps, &s.text);
         s.progress = s.progress.max(progress.clamp(0.0, 1.0));
     }
 
@@ -117,6 +134,7 @@ impl Launch {
     pub fn start(root: PathBuf, instance: Instance, memory_mb: u32, who: impl FnOnce() -> Result<Player, String> + Send + 'static, join: Option<String>, dress: Option<Dress>) -> Launch {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status { phase: Phase::Preparing, text: "Getting ready".into(), progress: 0.0 }),
+            steps: Steps::default(),
             cancel: AtomicBool::new(false),
             playing_since: Mutex::new(None),
             played: AtomicU64::new(0),
@@ -160,12 +178,17 @@ impl Launch {
         lock(&self.shared.status).clone()
     }
 
+    pub fn steps(&self) -> Steps {
+        self.shared.steps.clone()
+    }
+
     pub fn cancel(&self) {
         self.shared.cancel.store(true, Relaxed);
         // With a game running, Cancelled is reported once it has actually closed.
         let mut s = lock(&self.shared.status);
-        if s.phase == Phase::Preparing {
+        if matches!(s.phase, Phase::Preparing | Phase::Installing) {
             (s.phase, s.text) = (Phase::Cancelled, "Cancelled".into());
+            step(&self.shared.steps, "Cancelled");
         }
     }
 
@@ -670,14 +693,14 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                     let add = add.max(0) as u64;
                     let cur = got.fetch_add(add, Relaxed) + add;
                     let frac = if asset.size > 0 { (cur as f32 / asset.size as f32) * 0.85 } else { 0.4 };
-                    s.set(Phase::Preparing, "Downloading Horizon (Rust Minecraft)", frac);
+                    s.set(Phase::Installing, "Downloading Horizon (Rust Minecraft)", frac);
                 })?;
-                s.set(Phase::Preparing, "Checking the Horizon download", 0.86);
+                s.set(Phase::Installing, "Checking the Horizon download", 0.86);
                 if !net::sha256_of(&zip_path).is_some_and(|h| h.eq_ignore_ascii_case(sha256)) {
                     let _ = fs::remove_dir_all(&part_dir);
                     return Err("Horizon didn't match its checksum, so it was thrown away. Try again later.".into());
                 }
-                s.set(Phase::Preparing, "Extracting Horizon", 0.88);
+                s.set(Phase::Installing, "Extracting Horizon", 0.88);
                 let mut z = zip::ZipArchive::new(fs::File::open(&zip_path).map_err(|e| format!("Couldn't open Horizon zip: {e}"))?)
                     .map_err(|e| format!("Couldn't read Horizon zip: {e}"))?;
                 for idx in 0..z.len() {
@@ -741,7 +764,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                 .status()
                 .is_ok_and(|st| st.success());
             if !checked {
-                s.set(Phase::Preparing, format!("Preparing Minecraft {pinned_mc} for Horizon"), 0.10);
+                s.set(Phase::Installing, format!("Preparing Minecraft {pinned_mc} for Horizon"), 0.10);
                 let (version, _) = meta::resolve(root, &pinned_mc, crate::store::Loader::Vanilla, None, &s.cancel)?;
                 let version_json = root.join("meta/versions").join(format!("{pinned_mc}.json"));
                 let client = version.client_job(root, &pinned_mc)?;
@@ -776,7 +799,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                     net::download_all(&missing, &s.cancel, &|add| {
                         let cur = got.fetch_add(add.max(0) as u64, Relaxed) + add.max(0) as u64;
                         let frac = if total > 0 { 0.15 + 0.45 * (cur as f32 / total as f32).min(1.0) } else { 0.35 };
-                        s.set(Phase::Preparing, format!("Downloading Minecraft {pinned_mc} for Horizon"), frac);
+                        s.set(Phase::Installing, format!("Downloading Minecraft {pinned_mc} for Horizon"), frac);
                     })?;
                 }
                 let java_home = mojang_java.parent().and_then(|p| p.parent()).unwrap_or(root);
@@ -819,7 +842,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                             } else {
                                 let msg = v["message"].as_str().unwrap_or("Preparing Horizon resources");
                                 let frac = v["fraction"].as_f64().unwrap_or(0.0) as f32;
-                                s.set(Phase::Preparing, msg, 0.60 + 0.35 * frac.clamp(0.0, 1.0));
+                                s.set(Phase::Installing, msg, 0.60 + 0.35 * frac.clamp(0.0, 1.0));
                             }
                         }
                         line.clear();
@@ -940,7 +963,7 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
                 format!("Downloading {what}, {} of {} MB", (all.saturating_sub(start) >> 20).min(mb(size)), mb(size))
             };
             // Some libraries don't say their size, so the sum can run over.
-            s.set(Phase::Preparing, text, files * (all as f32 / total.max(1) as f32).min(1.0));
+            s.set(Phase::Installing, text, files * (all as f32 / total.max(1) as f32).min(1.0));
         };
         if !jobs.is_empty() {
             report(0);
@@ -953,7 +976,7 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
         let label = instance.loader.label();
         install.run(root, &mojang_java.with_file_name("java.exe"), &s.cancel, &|i, n| {
             let text = format!("Setting up {label}, step {} of {n}", i + 1);
-            s.set(Phase::Preparing, text, files + (0.9 - files) * (i as f32 / n.max(1) as f32));
+            s.set(Phase::Installing, text, files + (0.9 - files) * (i as f32 / n.max(1) as f32));
         })?;
     }
     s.check()?;
@@ -1253,6 +1276,14 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_step_further_along_keeps_its_line() {
+        let all = Steps::default();
+        for t in ["Getting ready", "Downloading Java, 1 of 40 MB", "Downloading Java, 40 of 40 MB", "Downloading sounds, 1 of 2 MB", "Cancelled"] {
+            step(&all, t);
+        }
+        assert_eq!(*lock(&all), ["Getting ready", "Downloading Java, 40 of 40 MB", "Downloading sounds, 1 of 2 MB", "Cancelled"]);
+    }
     #[test]
     fn extra_java_arguments() {
         let ok = java_options(r#" -Xss1M  "-Dname=a b" -Dx="c d" --add-opens java.base/java.lang=ALL-UNNAMED "#).unwrap();

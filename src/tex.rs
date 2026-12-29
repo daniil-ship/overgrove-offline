@@ -190,7 +190,7 @@ pub fn extract(jar: &Path, dir: &Path) -> Result<(), String> {
     for n in names {
         let Some(short) = n.strip_prefix(ROOT) else { continue };
         let wanted = short.starts_with("entity/player/") || short.starts_with("block/") || short.starts_with("environment/") || short.starts_with("particle/cherry_") || short == "item/flint_and_steel.png"
-            || ["pig", "cow", "sheep", "chicken", "turtle"].iter().any(|a| short.starts_with(&format!("entity/{a}/")));
+            || ["pig", "cow", "sheep", "chicken", "turtle", "minecart"].iter().any(|a| short.starts_with(&format!("entity/{a}/")));
         if !wanted || !short.ends_with(".png") || short.contains("..") {
             continue;
         }

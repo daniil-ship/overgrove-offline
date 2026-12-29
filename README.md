@@ -2,7 +2,7 @@
 
 # Overgrove
 
-A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 MB, around 100 MB of memory, written in Rust. Your instances live on floating islands with animals and weather, and pressing Play builds a portal that opens when the game does.
+A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 MB, around 100 MB of memory, written in Rust. Your instances live on floating islands with animals and weather, downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
 ![The home page](docs/home.png)
 

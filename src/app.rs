@@ -42,12 +42,20 @@ struct Menu {
     at: usize,
     fresh: bool,
 }
+/// What the live log follows. It is held on to, so the last lines stay readable after the end.
+#[derive(Clone)]
+enum Watch {
+    /// The launch, its instance, and when it began.
+    Game(Launch, String, u64),
+    Job(std::sync::Arc<jobs::JobState>),
+}
 #[derive(Clone, PartialEq)]
 enum Sheet {
     New,
     Settings,
     Accounts,
-    Console(String, String),
+    /// The live log of `App::watching`, under this title.
+    Console(String),
     Optimize,
     Report,
     Import,
@@ -145,6 +153,9 @@ pub struct App {
     /// The Downloads folder being watched for a new skin, what was in it, since when, and the last look.
     downloads: Option<(PathBuf, Vec<PathBuf>, Instant, Instant)>,
     editor: Option<paint::Editor>,
+    /// The skin on the player in the scene, and the one asked for: between them the curtain falls.
+    shown: Option<(String, bool)>,
+    wanted: (String, bool),
     welcome: Option<welcome::Welcome>,
     fetching: bool,
     fetched: f32,
@@ -166,9 +177,12 @@ pub struct App {
     launch_started: u64,
     /// What the taskbar list shows, and when it was last compared.
     taskbar: (Vec<(String, desktop::Ask)>, Instant),
+    watching: Option<Watch>,
     console_lines: Vec<String>,
     console_poll: Instant,
     console_cpu: (u64, Instant, f32),
+    /// The log is scrolled to its end, and stays there as it grows.
+    console_end: bool,
     last_update_check: Instant,
 }
 
@@ -228,10 +242,10 @@ impl App {
         default_jvm.set(&store.settings.default_jvm_args);
         let mut a = App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
-            textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
+            textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), last_update_check: Instant::now(),
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
@@ -269,12 +283,16 @@ impl App {
     fn fetch_textures(&mut self) {
         if self.tex_dir.join("ready").exists() || self.tex_dir.join("block/dirt.png").exists() {
             self.scenery();
-            // Folders from before 0.1.8 lack the animals and the weather. The rest of the scenery needn't wait for them.
-            if !self.tex_dir.join("environment/snow.png").exists() {
+            // Older folders lack the animals and the weather (before 0.1.8) or the minecart (before 0.1.9). The rest of the scenery needn't wait for them.
+            if !self.tex_dir.join("entity/minecart/minecart.png").exists() {
                 let (root, dir) = (self.store.root.clone(), self.tex_dir.clone());
                 self.background(move || {
                     let done = client_jar(&root, None, &|_| {}).and_then(|j| tex::extract(&j, &dir)).is_ok();
-                    News::Do(Box::new(move |a: &mut App| a.new_textures = done))
+                    News::Do(Box::new(move |a: &mut App| {
+                        a.new_textures = done;
+                        // Islands built by the player are made again with the new pictures.
+                        a.custom_islands.clear();
+                    }))
                 });
             }
             return;
@@ -499,7 +517,7 @@ impl App {
     }
     /// The game has the screen, so there is nothing to draw.
     pub fn resting(&self) -> bool {
-        self.launch.as_ref().is_some_and(|l| l.status().phase == Phase::Playing) && (self.scene.act == Act::Inside && self.scene.act_seconds() > 1.2 || !self.scene.motion)
+        self.launch.as_ref().is_some_and(|l| l.status().phase == Phase::Playing) && (self.scene.act == Act::Inside && self.scene.act_seconds() > 1.2 || !self.scene.motion) && !matches!(self.sheet, Some(Sheet::Console(_)))
     }
     fn running(&self, id: &str) -> bool {
         self.launch.is_some() && self.playing_id == id || self.background_runs.iter().any(|r| r.id == id)
@@ -618,9 +636,15 @@ impl App {
         }
         if let Some(l) = self.launch.clone() {
             let s = l.status();
-            self.scene.progress = s.progress;
+            // The portal is for opening the game. Files that are missing come by minecart first.
             match s.phase {
-                Phase::Preparing | Phase::Starting => {}
+                Phase::Preparing => {}
+                Phase::Installing => self.scene.loading = Some(s.progress / 0.9),
+                _ => self.scene.loading = None,
+            }
+            self.scene.progress = if s.phase == Phase::Starting { s.progress } else { 0.0 };
+            match s.phase {
+                Phase::Preparing | Phase::Installing | Phase::Starting => {}
                 Phase::Playing => {
                     self.since.get_or_insert_with(Instant::now);
                     if !self.recorded {
@@ -678,11 +702,15 @@ impl App {
                 });
             }
         }
+        if self.launch.is_none() {
+            let home = self.scene.page == Page::Home && self.island_editor.is_none();
+            self.scene.loading = self.jobs.list.first().filter(|j| home && j.makes).map(|j| j.now().1);
+        }
         let mut active_runs = Vec::with_capacity(self.background_runs.len());
         for mut run in std::mem::take(&mut self.background_runs) {
             let st = run.launch.status();
             match st.phase {
-                Phase::Preparing | Phase::Starting => active_runs.push(run),
+                Phase::Preparing | Phase::Installing | Phase::Starting => active_runs.push(run),
                 Phase::Playing => {
                     run.since.get_or_insert_with(Instant::now);
                     active_runs.push(run);
@@ -819,6 +847,28 @@ impl App {
                 self.say(e);
             }
         }
+    }
+    /// What the player in the scene has on. In the dressing room a skin is changed behind the curtain.
+    pub fn dressed(&mut self) -> (String, Option<String>) {
+        let want = (self.skin(), self.scene.slim);
+        let shown = self.shown.get_or_insert_with(|| want.clone());
+        if *shown == want || self.editor.is_some() || shown.0 == paint::CANVAS || !self.scene.booth() {
+            self.scene.closing = false;
+            shown.clone_from(&want);
+        } else {
+            // Someone clicking through skins sees the curtain open on the last one.
+            if self.wanted != want {
+                self.scene.curtain = self.scene.curtain.min(1.0);
+            }
+            self.scene.closing = self.scene.curtain < 1.55;
+            if !self.scene.closing {
+                shown.clone_from(&want);
+            }
+        }
+        self.scene.slim = shown.1;
+        let key = shown.0.clone();
+        self.wanted = want;
+        (key, self.active_cape())
     }
     pub fn active_cape(&self) -> Option<String> {
         self.capes
@@ -1015,9 +1065,13 @@ impl App {
     fn bar(&mut self, u: &mut Ui, g: &Gfx) {
         let t = u.theme;
         let w = u.size[0];
-        u.icon("mark", 28.0, 35.0, 34.0, t.ink);
+        // White on the dark wood of the dressing room.
+        let k = self.scene.room();
+        let ink = [0, 1, 2, 3].map(|i| t.ink[i] + (1.0 - t.ink[i]) * k);
+        let soft = [0, 1, 2, 3].map(|i| t.soft[i] + (1.0 - t.soft[i]) * k);
+        u.icon("mark", 28.0, 35.0, 34.0, ink);
         if w > 900.0 {
-            u.text("Overgrove", 74.0, 37.0, 200.0, 24.0, true, t.ink);
+            u.text("Overgrove", 74.0, 37.0, 200.0, 24.0, true, ink);
             let vx = 74.0 + u.measure("Overgrove", 24.0, true) + 10.0;
             if let Some(n) = self.newer.clone() {
                 let label = format!("Update v{}", n.version);
@@ -1035,7 +1089,7 @@ impl App {
                     u.fill(vb, 9.0, t.sunk);
                     u.tip(vb, "Overgrove version — click for updates");
                 }
-                u.centred(&ver, vb, 12.5, true, t.soft);
+                u.centred(&ver, vb, 12.5, true, if hover { t.soft } else { soft });
                 u.named(vk, &format!("Overgrove {ver}, open About settings"));
                 u.focus_ring(vk, vb, 9.0);
                 if chosen {
@@ -1423,6 +1477,101 @@ impl App {
         }
     }
 
+    /// Opens the live log.
+    fn watch(&mut self, name: String, what: Watch) {
+        self.watching = Some(what);
+        self.console_lines.clear();
+        self.console_poll = Instant::now() - std::time::Duration::from_secs(5);
+        self.console_cpu = (0, Instant::now(), 0.0);
+        self.console_end = true;
+        self.open(Sheet::Console(name));
+    }
+    /// The steps so far, and below them what the game itself says.
+    fn read_console(&mut self, what: &Watch) {
+        self.console_poll = Instant::now();
+        let steps = match what {
+            Watch::Game(l, ..) => l.steps(),
+            Watch::Job(j) => j.steps.clone(),
+        };
+        self.console_lines.clone_from(&steps.lock().unwrap_or_else(|e| e.into_inner()));
+        let Watch::Game(run, at, began) = what else { return };
+        // A log from an earlier game is not news.
+        let began = std::time::UNIX_EPOCH + std::time::Duration::from_secs(*began);
+        let written = |p: &PathBuf| p.metadata().and_then(|m| m.modified()).ok().filter(|t| *t >= began);
+        let log = [self.store.game_dir(at).join("logs").join("latest.log"), self.store.log_path(at)].into_iter().find(|p| written(p).is_some());
+        if let Some(mut f) = log.and_then(|p| std::fs::File::open(p).ok()) {
+            use std::io::{Read, Seek};
+            let len = f.metadata().map_or(0, |m| m.len());
+            let _ = f.seek(std::io::SeekFrom::Start(len.saturating_sub(120 << 10)));
+            let mut buf = Vec::new();
+            let _ = f.read_to_end(&mut buf);
+            self.console_lines.extend(String::from_utf8_lossy(&buf).lines().map(|l| l.replace('\t', "    ").chars().take(320).collect()));
+        }
+        if let Some(cpu_ms) = run.cpu_time_ms() {
+            let elapsed_ms = self.console_cpu.1.elapsed().as_millis() as f32;
+            if self.console_cpu.0 > 0 && elapsed_ms > 100.0 {
+                self.console_cpu.2 = (cpu_ms.saturating_sub(self.console_cpu.0) as f32 / elapsed_ms * 100.0).clamp(0.0, 999.0);
+            }
+            (self.console_cpu.0, self.console_cpu.1) = (cpu_ms, Instant::now());
+        }
+    }
+    fn console_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, end: f32) {
+        let t = u.theme;
+        let Some(what) = self.watching.clone() else { return };
+        if self.console_poll.elapsed().as_secs_f32() >= 0.5 {
+            self.read_console(&what);
+        }
+        let (stats, running, stop) = match &what {
+            Watch::Game(run, ..) => {
+                let s = run.status();
+                match s.phase {
+                    Phase::Playing => {
+                        let ram = run.memory_mb().map_or_else(|| "--".into(), |m| format!("{m} MB"));
+                        let up = run.seconds_played();
+                        (format!("Memory {ram}, processor {:.0}%, open for {}m {}s", self.console_cpu.2, up / 60, up % 60), true, "Stop")
+                    }
+                    Phase::Preparing | Phase::Installing | Phase::Starting => (s.text, true, "Cancel"),
+                    _ => (s.text, false, "Stop"),
+                }
+            }
+            Watch::Job(j) => {
+                let on = self.jobs.list.iter().any(|k| k.is(j));
+                (if on { "Working" } else { "Finished" }.into(), on, "Cancel")
+            }
+        };
+        u.fill(r(x, y, iw, 48.0), 15.0, t.sunk);
+        let sw = u.button_width(stop, false, false);
+        let cw = u.button_width("Copy", false, false);
+        u.text(&stats, x + 14.0, y + 16.0, iw - sw - cw - 36.0, 13.5, true, t.ink);
+        if u.button("console copy", r(x + iw - sw - cw - 14.0, y + 7.0, cw, 34.0), Kind::Quiet, None, "Copy", "", !self.console_lines.is_empty()) {
+            let ok = win::copy(&crate::report::clean(&self.console_lines.join("\r\n")));
+            self.say(if ok { "Copied, without your Windows user name." } else { "Another program is using the clipboard. Try again." });
+        }
+        if u.button("console stop", r(x + iw - sw - 8.0, y + 7.0, sw, 34.0), Kind::Quiet, None, stop, "", running) {
+            match &what {
+                Watch::Game(run, ..) => run.cancel(),
+                Watch::Job(j) => j.cancel(),
+            }
+        }
+        let log_box = r(x, y + 58.0, iw, end - (y + 58.0));
+        u.fill(log_box, 15.0, t.sunk);
+        let inner = r(log_box.x + 12.0, log_box.y + 10.0, log_box.w - 20.0, log_box.h - 20.0);
+        const ROW: f32 = 18.0;
+        let all = self.console_lines.len() as f32 * ROW;
+        let last = (all - inner.h).max(0.0);
+        if self.console_end {
+            u.scroll_to("console lines", last);
+        }
+        let off = u.scroll("console lines", inner, all);
+        // Scrolling up holds the page still; scrolling back to the end follows the log again.
+        self.console_end = if u.wheel != 0.0 { u.wheel < 0.0 && last - off < 100.0 } else { self.console_end || last - off < 2.0 };
+        u.clip_to(Some(inner));
+        for (n, l) in self.console_lines.iter().enumerate().skip((off / ROW) as usize).take((inner.h / ROW) as usize + 2) {
+            let bad = l.contains("ERROR") || l.contains("FATAL") || l.contains("Exception");
+            u.text(l, inner.x, inner.y + n as f32 * ROW - off, inner.w - 8.0, 12.5, false, if bad { t.bad } else { t.ink });
+        }
+        u.clip_to(None);
+    }
     fn launching(&mut self, u: &mut Ui) {
         let t = u.theme;
         if self.launch.is_none() {
@@ -1430,7 +1579,7 @@ impl App {
                 return;
             }
             (u.alpha, u.live) = (1.0, true);
-            let mut open_console: Option<(String, String)> = None;
+            let mut open_console = None;
             for (idx, run) in self.background_runs.iter().enumerate() {
                 let label = format!("Playing {}", run.name);
                 let sw = u.button_width("Stop", false, false);
@@ -1448,18 +1597,15 @@ impl App {
                 if u.button(&format!("stop bg {idx}"), r(p.x + p.w - 12.0 - sw, p.y + 8.0, sw, 36.0), Kind::Quiet, None, "Stop", "", true) {
                     run.launch.cancel();
                 } else if chosen {
-                    open_console = Some((run.id.clone(), run.name.clone()));
+                    open_console = Some((run.name.clone(), Watch::Game(run.launch.clone(), run.id.clone(), run.started)));
                 }
             }
-            if let Some((cid, cname)) = open_console {
-                self.console_lines.clear();
-                self.console_poll = Instant::now() - std::time::Duration::from_secs(5);
-                self.console_cpu = (0, Instant::now(), 0.0);
-                self.open(Sheet::Console(cid, cname));
+            if let Some((name, what)) = open_console {
+                self.watch(name, what);
             }
             return;
         }
-        let on = self.launch.is_some();
+        let on = self.launch.is_some() && self.sheet.is_none();
         let a = u.ease(id("launching"), on as i32 as f32);
         if a < 0.02 {
             return;
@@ -1467,7 +1613,12 @@ impl App {
         (u.alpha, u.live) = (a.min(1.0), on);
         let s = self.launch.as_ref().map(|l| l.status());
         let playing = s.as_ref().is_some_and(|s| s.phase == Phase::Playing);
-        let title = format!("{} {}", if playing { "Playing" } else { "Opening" }, self.playing);
+        let verb = match s.as_ref().map(|s| &s.phase) {
+            Some(Phase::Playing) => "Playing",
+            Some(Phase::Installing) => "Installing",
+            _ => "Opening",
+        };
+        let title = format!("{verb} {}", self.playing);
         let words = if playing { "Overgrove rests until you come back.".into() } else { s.map_or(String::new(), |s| s.text) };
         let th = u.block_height(&title, 372.0, 26.0, true);
         let ph = th + 122.0;
@@ -1482,9 +1633,17 @@ impl App {
                 l.cancel();
             }
         }
+        let mut x = p.x + 34.0 + bw;
+        let lw = u.button_width("Logs", true, false);
+        if u.button("logs", r(x, p.y + ph - 62.0, lw, 42.0), Kind::Quiet, Some("log"), "Logs", "", true) {
+            if let Some(l) = self.launch.clone() {
+                self.watch(self.playing.clone(), Watch::Game(l, self.playing_id.clone(), self.launch_started));
+            }
+        }
+        x += lw + 10.0;
         if playing {
             let back_w = u.button_width("Back", true, false);
-            if u.button("back", r(p.x + 34.0 + bw, p.y + ph - 62.0, back_w, 42.0), Kind::Quiet, Some("back"), "Back", "", true) {
+            if u.button("back", r(x, p.y + ph - 62.0, back_w, 42.0), Kind::Quiet, Some("back"), "Back", "", true) {
                 if let Some(launch) = self.launch.take() {
                     self.background_runs.push(RunningInstance {
                         id: self.playing_id.clone(),
@@ -1565,7 +1724,7 @@ impl App {
             Sheet::New => "New instance",
             Sheet::Settings => "Settings",
             Sheet::Accounts => "Accounts",
-            Sheet::Console(_, name) => name.as_str(),
+            Sheet::Console(name) => name.as_str(),
             Sheet::Optimize => "Optimize",
             Sheet::Report => "Report a bug",
             Sheet::Import => "Bring in an instance",
@@ -1592,71 +1751,7 @@ impl App {
             Sheet::New => self.new_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Settings => self.settings_sheet(u, x, p.y + 72.0, iw, p.y + ph - 20.0),
             Sheet::Accounts => self.accounts_sheet(u, x, p.y + 72.0, iw, p.y + ph - 20.0),
-            Sheet::Console(inst_id, _) => {
-                if self.console_poll.elapsed().as_secs_f32() >= 1.0 {
-                    self.console_poll = Instant::now();
-                    let game_log = self.store.game_dir(&inst_id).join("logs").join("latest.log");
-                    let our_log = self.store.log_path(&inst_id);
-                    let log_path = if game_log.is_file() { game_log } else { our_log };
-                    if let Ok(mut f) = std::fs::File::open(&log_path) {
-                        use std::io::{Read, Seek};
-                        let len = f.metadata().map_or(0, |m| m.len());
-                        let _ = f.seek(std::io::SeekFrom::Start(len.saturating_sub(120 << 10)));
-                        let mut buf = Vec::new();
-                        let _ = f.read_to_end(&mut buf);
-                        self.console_lines = String::from_utf8_lossy(&buf)
-                            .lines()
-                            .map(|l| l.replace('\t', "    ").chars().take(320).collect())
-                            .collect();
-                    }
-                    if let Some(run) = self.background_runs.iter().find(|r| r.id == inst_id) {
-                        if let Some(cpu_ms) = run.launch.cpu_time_ms() {
-                            let elapsed_ms = self.console_cpu.1.elapsed().as_millis() as f32;
-                            if self.console_cpu.0 > 0 && elapsed_ms > 100.0 {
-                                let d_cpu = cpu_ms.saturating_sub(self.console_cpu.0) as f32;
-                                self.console_cpu.2 = (d_cpu / elapsed_ms * 100.0).clamp(0.0, 999.0);
-                            }
-                            self.console_cpu.0 = cpu_ms;
-                            self.console_cpu.1 = Instant::now();
-                        }
-                    }
-                }
-                let run_opt = self.background_runs.iter().find(|r| r.id == inst_id);
-                let is_running = run_opt.is_some();
-                let stats_text = if let Some(run) = run_opt {
-                    let ram = run.launch.memory_mb().map_or_else(|| "--".into(), |m| format!("{m} MB"));
-                    let cpu = format!("{:.0}%", self.console_cpu.2);
-                    let up = run.launch.seconds_played();
-                    format!("RAM: {ram}  ·  CPU: {cpu}  ·  Uptime: {}m {}s", up / 60, up % 60)
-                } else {
-                    "Game closed".into()
-                };
-                let sy = p.y + 70.0;
-                u.fill(r(x, sy, iw, 48.0), 15.0, t.sunk);
-                let sw = u.button_width("Stop", false, false);
-                let cw = u.button_width("Copy", false, false);
-                u.text(&stats_text, x + 14.0, sy + 16.0, iw - sw - cw - 36.0, 13.5, true, t.ink);
-                if u.button("console copy", r(x + iw - sw - cw - 14.0, sy + 7.0, cw, 34.0), Kind::Quiet, None, "Copy", "", !self.console_lines.is_empty()) {
-                    let _ = win::copy(&crate::report::clean(&self.console_lines.join("\r\n")));
-                    self.say("Console log copied.");
-                }
-                if u.button("console stop", r(x + iw - sw - 8.0, sy + 7.0, sw, 34.0), Kind::Quiet, None, "Stop", "", is_running) {
-                    if let Some(run) = self.background_runs.iter().find(|r| r.id == inst_id) {
-                        run.launch.cancel();
-                    }
-                }
-                let log_box = r(x, sy + 58.0, iw, p.y + ph - 24.0 - (sy + 58.0));
-                u.fill(log_box, 15.0, t.sunk);
-                let inner = r(log_box.x + 12.0, log_box.y + 10.0, log_box.w - 20.0, log_box.h - 20.0);
-                const ROW: f32 = 18.0;
-                let off = u.scroll("console lines", inner, self.console_lines.len() as f32 * ROW);
-                u.clip_to(Some(inner));
-                for (n, l) in self.console_lines.iter().enumerate().skip((off / ROW) as usize).take((inner.h / ROW) as usize + 2) {
-                    let bad = l.contains("ERROR") || l.contains("FATAL") || l.contains("Exception");
-                    u.text(l, inner.x, inner.y + n as f32 * ROW - off, inner.w - 8.0, 12.5, false, if bad { t.bad } else { t.ink });
-                }
-                u.clip_to(None);
-            }
+            Sheet::Console(_) => self.console_sheet(u, x, p.y + 70.0, iw, p.y + ph - 24.0),
             Sheet::Optimize => self.optimize_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Report => self.report_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Import => self.import_sheet(u, x, p.y + 72.0, iw, foot),
@@ -1853,6 +1948,7 @@ impl App {
             "skins" => self.go(Page::Skins),
             "browse" => self.go(Page::Browse),
             "find" => self.browse.text.set(b),
+            "packs" => self.kind(crate::modrinth::Kind::ModPack),
             "kind" => self.kind(crate::modrinth::Kind::ALL[b.parse::<usize>().unwrap_or(0) % 5]),
             "detail" => self.first_detail(b.parse().unwrap_or(0)),
             "get" => self.first_install(),
@@ -1890,6 +1986,11 @@ impl App {
             "realms" => self.realms = vec![Realm { id: 1, name: "Our Realm".into(), owner: "alex".into(), open: true, expired: false, version: "26.4.1".into() }],
             "earlier" => self.open(Sheet::Earlier),
             "hunt" => self.open(Sheet::Hunt),
+            "demo" => self.start_confirmed(&self.store.settings.selected.clone(), None),
+            "logs" => match self.launch.clone() {
+                Some(l) => self.watch(self.playing.clone(), Watch::Game(l, self.playing_id.clone(), self.launch_started)),
+                None => if let Some((name, job)) = self.jobs.first() { self.watch(name, Watch::Job(job)) },
+            },
             "recap" => self.open(Sheet::Recap),
             "card" => self.card_to = Some(b.into()),
             "mcto" => self.open(Sheet::Version(b.into())),

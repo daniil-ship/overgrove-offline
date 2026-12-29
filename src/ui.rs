@@ -195,6 +195,7 @@ fn icon_path(n: &str) -> (&'static str, bool) {
         "minus" => ("M5 12 H19", false),
         "close" => ("M6 6 L18 18 M18 6 L6 18", false),
         "check" => ("M5 12.5 L10 17.5 L19 7", false),
+        "log" => ("M5 6.5 H19 M5 12 H19 M5 17.5 H13", false),
         "folder" => ("M3.5 18 V6.5 H9.5 L11.5 9 H20.5 V18 Z", false),
         "gear" => ("M4 7 H13 M17 7 H20 M4 17 H7 M11 17 H20 M15 4.5 V9.5 M9 14.5 V19.5", false),
         "search" => ("M17 10.5 A6.5 6.5 0 1 1 4 10.5 A6.5 6.5 0 1 1 17 10.5 Z M15.5 15.5 L20 20", false),

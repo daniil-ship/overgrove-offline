@@ -1050,6 +1050,7 @@ impl App {
                             s.save_instance(&n)?;
                             Ok(n)
                         }, |a, i| a.welcome_in(i));
+                        self.jobs.makes_instance(key);
                     }
                     "option desk" => {
                         let r = crate::desktop::on_desktop(&i.name, &crate::desktop::Ask { id: i.id.clone(), join: None });

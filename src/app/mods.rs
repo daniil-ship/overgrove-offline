@@ -325,6 +325,7 @@ impl App {
                     a.say(format!("{name} is ready. Switched off because they aren't: {}.", named(&late)));
                 }
             });
+            self.jobs.makes_instance("change version");
             return;
         }
         if u.button("move version", r(x + half + 8.0, foot, half, 48.0), Kind::Primary, None, &format!("Change to {to}"), "", can) && !self.in_use(&i.id) {
@@ -484,6 +485,7 @@ impl App {
                         a.say(format!("Ready, but {} from your friend's instance can't be downloaded any more.", count(gone as u64, "thing")));
                     }
                 });
+                self.jobs.makes_instance("from code");
             }
         }
     }

@@ -327,10 +327,9 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
             if !script.on() {
                 app.scene.pointer = [(ui.mouse[0] / ui.size[0] * 2.0 - 1.0).clamp(-1.0, 1.0), (ui.mouse[1] / ui.size[1] * 2.0 - 1.0).clamp(-1.0, 1.0)];
             }
+            let (skin, cape) = app.dressed();
             app.scene.step(dt);
             let back: ID3D11Texture2D = gfx.swap.GetBuffer(0)?;
-            let skin = app.skin();
-            let cape = app.active_cape();
             gfx.render(&app.scene, &skin, cape.as_deref(), size, &back)?;
             let wants = access::wants();
             (ui.asked, ui.typed) = (wants.press, wants.typed);

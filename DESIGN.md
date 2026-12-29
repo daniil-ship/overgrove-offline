@@ -8,7 +8,9 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 - **Font:** Apple's SF Pro when it is installed on the PC, otherwise the bundled Inter. SF Pro's licence does not allow shipping it.
 - **Minecraft textures are never shipped.** They are read from the player's own copy, or fetched from Mojang on first run.
 - **No account, no full game.** Without a Microsoft sign-in Minecraft starts in its official demo mode. Offline profiles come only after an account that owns the game.
-- **One world, one camera.** Every change starts at the player's feet and travels outward. Play builds a portal with the real progress, and it lights only when the game's window is open.
+- **One world, one camera.** Every change starts at the player's feet and travels outward. Missing files arrive by minecart and stack up with the real progress. The portal is only for opening the game: it is built while the game starts and lights when the game's window is open.
+- **Skins has its own room.** The player stands in a small dressing room that is the same for every instance, never on the island: an island the player built can look like anything there. A red curtain covers each change of skin.
+- **Logs beside Cancel and Back.** The live log shows every step of a launch or download, then the game's own output.
 - Motion is on by default, with a switch in Settings. Nothing is drawn while the game is in front or the window is minimised.
 
 ## Map

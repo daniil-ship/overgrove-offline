@@ -40,7 +40,6 @@ struct Isle {
     land: Option<Buf>,
     water: Option<Buf>,
     falls: Option<Buf>,
-    patch: Option<Buf>,
     herd: Herd,
 }
 struct Targets {
@@ -110,6 +109,10 @@ pub struct Gfx {
     /// Each kind of animal's parts, and whether a part wears its second picture.
     beasts: HashMap<&'static str, Vec<Option<(Buf, bool)>>>,
     curtain: Option<Buf>,
+    /// The dressing room, and one fold of its curtain.
+    room: Option<[Buf; 2]>,
+    /// For an install: the track, the cart's wall and floor, and the blocks it brings.
+    freight: Option<([Buf; 3], Vec<Buf>)>,
     clock: f32,
     dir: std::path::PathBuf,
 }
@@ -224,7 +227,7 @@ impl Gfx {
                 cape: made(upload(&dev, &Mesh::cape())?)?,
                 block: made(upload(&dev, &Mesh::block(obsidian))?)?,
                 card: made(upload(&dev, &Mesh::card([0, 0, 1, 1]))?)?,
-                clouds: None, beasts: HashMap::new(), curtain: None, clock: 0.0, dir: dir.into(), dev, ctx, swap,
+                clouds: None, beasts: HashMap::new(), curtain: None, room: None, freight: None, clock: 0.0, dir: dir.into(), dev, ctx, swap,
             })
         }
     }
@@ -302,14 +305,16 @@ impl Gfx {
     fn isle(&mut self, biome: &str) -> Result<()> {
         if !self.isles.contains_key(biome) {
             let i = island(biome, &mut self.tiles);
-            self.isles.insert(biome.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)?, herd: Herd::new(biome, i.ground, None) });
+            self.isles.insert(biome.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, herd: Herd::new(biome, i.ground, None) });
         }
         self.upload_tiles();
         Ok(())
     }
     pub fn set_custom_island(&mut self, key: &str, biome: &str, edits: &[IslandEdit], replace: bool, spawn: Option<[i32; 3]>) -> Result<()> {
-        let i = island_with_edits(biome, edits, replace, spawn, &mut self.tiles);
-        self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)?, herd: Herd::new(biome, i.ground, spawn) });
+        // Its animals follow the biome it was built on, whatever the instance says now.
+        self.stable(biome);
+        let i = island_with_edits(biome, edits, replace, &mut self.tiles);
+        self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, herd: Herd::new(biome, i.ground, spawn) });
         self.upload_tiles();
         Ok(())
     }
@@ -363,14 +368,33 @@ impl Gfx {
     }
 
     fn draw_land(&self, s: &Scene, rings: &[(&str, [f32; 4])], plain: &Obj) {
-        if s.patch() {
-            if let Some(p) = &self.isles[&s.biome].patch {
-                self.draw(p, plain);
+        if let Some([room, cloth]) = self.room.as_ref().filter(|_| s.room() > 0.0) {
+            // It is made around the block at the middle, like an island.
+            self.draw(room, &Obj { world: shift([s.spawn[0] - 0.5, s.spawn[1], s.spawn[2] - 0.5]), ring: [s.room_ring(), -10.0, 1.0, 0.0], ..*plain });
+            for world in s.folds() {
+                self.draw(cloth, &Obj { world, ..*plain });
             }
         }
-        for (b, ring) in rings {
+        for (b, ring) in rings.iter().filter(|r| r.1[0] > 0.0) {
             if let Some(l) = &self.isles[*b].land {
                 self.draw(l, &Obj { ring: *ring, ..*plain });
+            }
+        }
+    }
+    fn draw_freight(&self, s: &Scene, plain: &Obj) {
+        if let Some(([track, ..], goods)) = &self.freight {
+            for world in s.rails() {
+                self.draw(track, &Obj { world, ..*plain });
+            }
+            for (kind, world) in s.goods() {
+                self.draw(&goods[kind], &Obj { world, ..*plain });
+            }
+        }
+    }
+    fn draw_cart(&self, s: &Scene, plain: &Obj) {
+        if let Some((([_, wall, floor], _), parts)) = self.freight.as_ref().zip(s.cart()) {
+            for (i, world) in parts.into_iter().enumerate() {
+                self.draw(if i < 4 { wall } else { floor }, &Obj { world, ..*plain });
             }
         }
     }
@@ -392,6 +416,20 @@ impl Gfx {
         if let Some(o) = &s.old {
             self.isle(o)?;
         }
+        if s.wardrobe() && self.room.is_none() {
+            let (room, wool) = (room(&mut self.tiles), self.tiles.id("red_wool"));
+            self.room = upload(&self.dev, &room)?.zip(upload(&self.dev, &Mesh::cloth(wool))?).map(|(a, b)| [a, b]);
+            self.upload_tiles();
+        }
+        if s.loading.is_some() && self.freight.is_none() {
+            let [deck, rail] = ["spruce_planks", "rail"].map(|t| self.tiles.id(t));
+            let [wall, floor] = Mesh::cart();
+            let goods: Vec<Mesh> = GOODS.iter().map(|g| Mesh::block(self.tiles.id(g))).collect();
+            let up = |m: &Mesh| upload(&self.dev, m).ok().flatten();
+            self.freight = (|| Some(([up(&Mesh::track(deck, rail))?, up(&wall)?, up(&floor)?], goods.iter().map(up).collect::<Option<Vec<_>>>()?)))();
+            self.upload_tiles();
+        }
+        let cart_skin = s.cart().map(|_| self.texture("entity/minecart/minecart"));
         if self.clouds.is_none() {
             let map = self.image("environment/clouds");
             self.clouds = upload(&self.dev, &Mesh::clouds(|x, z| map.as_ref().is_some_and(|m| m.px[((z as u32 % m.h * m.w + x as u32 % m.w) * 4 + 3) as usize] > 10)))?;
@@ -414,10 +452,12 @@ impl Gfx {
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let cam_rot = turn(s.eye_turn[0], s.eye_turn[1], 0.0);
         let view = shift(s.eye.map(|v| -v)) * transpose(cam_rot);
-        let sun_rot = turn(-46.0, -58.0, 0.0);
+        // The dressing room has its own light, from the front, whatever the hour.
+        let room = s.room();
+        let sun_rot = turn(-46.0 + room * 8.0, -58.0 + room * 36.0, 0.0);
         let sun_dir = [sun_rot.0[2][0], sun_rot.0[2][1], sun_rot.0[2][2]]; // towards the light
-        // In the wardrobe the shadow map covers just the player, so the shadow stays crisp.
-        let (half, focus) = if s.wardrobe() && s.patch() { (4.5, [s.spawn[0], s.spawn[1] + 0.5, s.spawn[2]]) } else { (25.0, [0.0, 0.0, 0.0]) };
+        // In the wardrobe the shadow map covers just the room, so the shadows stay crisp.
+        let (half, focus) = if room > 0.0 { (6.0, [s.spawn[0], s.spawn[1] + 1.5, s.spawn[2] - 0.5]) } else { (25.0, [0.0, 0.0, 0.0]) };
         let mut sun_view = shift([-focus[0], -focus[1], -focus[2]]) * transpose(sun_rot) * shift([0.0, 0.0, -60.0]);
         // Whole-texel steps, so shadows never crawl.
         for k in 0..2 {
@@ -432,15 +472,18 @@ impl Gfx {
         let deep = s.biome_style == "deep";
         let (la, lb) = if deep { ([-6.5, 3.0, 2.5], [7.5, 3.0, 1.5]) } else { ([-4.5, 1.9, 1.5], [4.5, 2.1, -3.5]) };
         let glow = if deep { [0.12, 0.76, 0.80] } else { [1.0, 0.46, 0.13] };
-        let lamp = |x: f32| four(glow.map(|c| c * (1.0 - day) * (2.3 + 0.16 * (s.clock * 7.0 + x).sin())), 0.0);
+        let (la, lb) = if room > 0.0 { let [x, y, z] = s.spawn; ([x - 2.0, y + 1.3, z - 2.6], [x + 2.0, y + 1.3, z - 2.6]) } else { (la, lb) };
+        let glow = mix(glow, [1.0, 0.52, 0.2], if room > 0.0 { 1.0 } else { 0.0 });
+        let dark = if room > 0.0 { room * 0.5 } else { 1.0 - day };
+        let lamp = |x: f32| four(glow.map(|c| c * dark * (2.3 + 0.16 * (s.clock * 7.0 + x).sin())), 0.0);
         let f = Frame {
             vp: view * perspective(HALF_TAN, aspect, s.near(), 1200.0),
             sun_vp, cam_rot,
             cam: four(s.eye, s.clock),
             sun_dir: four(sun_dir, s.painted),
-            sun: four(mix([0.42, 0.52, 0.86], mix([1.0, 0.96, 0.88], [1.0, 0.68, 0.42], dusk), day).map(|c| c * (0.5 + day * 0.72) * (1.0 - gloom * 0.7)), 0.0),
-            ambient: four(mix([0.21, 0.25, 0.42], [0.45, 0.49, 0.57], day), 0.0),
-            shade: four(if s.wardrobe() { [0.5, 0.5, 0.6] } else { mix([0.16, 0.18, 0.34], [0.34, 0.33, 0.44], day) }, 0.0),
+            sun: four(mix(mix([0.42, 0.52, 0.86], mix([1.0, 0.96, 0.88], [1.0, 0.68, 0.42], dusk), day).map(|c| c * (0.5 + day * 0.72) * (1.0 - gloom * 0.7)), [1.0, 0.95, 0.87], room), 0.0),
+            ambient: four(mix(mix([0.21, 0.25, 0.42], [0.45, 0.49, 0.57], day), [0.46, 0.45, 0.47], room), 0.0),
+            shade: four(mix(mix([0.16, 0.18, 0.34], [0.34, 0.33, 0.44], day), [0.4, 0.36, 0.36], room), 0.0),
             lamp_at: [four(la, 0.0), four(lb, 0.0), [1.0, 1.6, -2.6, 0.0]],
             lamp: [lamp(la[0]), lamp(lb[0]), four([0.42, 0.1, 1.0].map(|c| c * s.lit * 1.7), 0.0)],
             high: four(dull(mix([0.03, 0.045, 0.13], [0.46, 0.67, 0.98], day)), 1.0),
@@ -500,6 +543,8 @@ impl Gfx {
             for m in &blocks {
                 self.draw(&self.block, &Obj { world: *m, ..plain });
             }
+            self.draw_freight(s, &plain);
+            self.draw_cart(s, &plain);
             if s.player_visible {
                 for i in 0..6 {
                     self.draw(&self.limbs[limbs + i], &Obj { world: s.limbs[i], ..plain });
@@ -534,8 +579,13 @@ impl Gfx {
             for m in &blocks {
                 self.draw(&self.block, &Obj { world: *m, ..plain });
             }
+            self.draw_freight(s, &plain);
             self.with(Ps::Skin);
             self.state(&self.write, None);
+            if let Some(t) = cart_skin {
+                self.bind(1, t);
+                self.draw_cart(s, &Obj { uv: [1.0 / 64.0, 1.0 / 32.0, 0.0, 0.0], ..plain });
+            }
             for (kind, n, world) in &beasts {
                 if let Some((b, wool)) = &self.beasts[kind.skin][*n] {
                     self.bind(1, self.textures[if *wool { kind.wool.unwrap_or(kind.skin) } else { kind.skin }].clone());
