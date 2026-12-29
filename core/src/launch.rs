@@ -64,7 +64,7 @@ pub enum Player {
     /// Mojang's official demo mode.
     Demo,
     Account { name: String, uuid: String, token: String, xuid: String, proof: Proof },
-    /// Offline play, for someone who owns the game.
+    /// Offline play under a name: singleplayer and offline-mode servers only.
     Offline { name: String, uuid: String, proof: Proof },
 }
 
@@ -635,9 +635,9 @@ fn horizon_session(who: &Player) -> Option<String> {
 
 fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, join: Option<&str>) -> Result<Ready, String> {
     check_id(&instance.id)?;
-    // Horizon has no demo: without a session it plays the whole game.
-    if matches!(who, Player::Demo) {
-        return Err("Horizon has no demo mode. Sign in with the Microsoft account that owns Minecraft to play it.".into());
+    // Horizon has no demo and takes only a real session: an offline name hasn't got one.
+    if !matches!(who, Player::Account { .. }) {
+        return Err("Horizon has no demo mode and needs a signed-in account. Sign in with the Microsoft account that owns Minecraft to play it.".into());
     }
     s.note("Checking Horizon client")?;
     let horizon_base = root.join("horizon");
