@@ -3,10 +3,13 @@
 mod access;
 mod app;
 mod config;
+mod desktop;
+mod life;
 mod gfx;
 mod horizon_mods;
 mod math;
 mod modrinth;
+mod modset;
 mod net;
 mod report;
 mod schematic;
@@ -47,6 +50,8 @@ struct Input {
     closed: bool,
     hand: bool,
     beam: bool,
+    asked: Option<desktop::Ask>,
+    quit: bool,
 }
 thread_local!(static INPUT: RefCell<Input> = RefCell::new(Input::default()));
 fn input<T>(f: impl FnOnce(&mut Input) -> T) -> T {
@@ -61,6 +66,12 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             WM_CLOSE | WM_DESTROY => input(|i| i.closed = true),
             WM_SIZE => input(|i| i.resized = true),
             WM_ERASEBKGND => return LRESULT(1),
+            WM_COPYDATA => {
+                if let Some(a) = desktop::received(h, l) {
+                    input(|i| i.asked = Some(a));
+                }
+                return LRESULT(1);
+            }
             WM_LBUTTONDOWN => {
                 SetCapture(h);
                 input(|i| (i.press, i.down) = (Some(at()), true));
@@ -125,7 +136,12 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let r = &*(l.0 as *const RECT);
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            _ => return DefWindowProcW(h, m, w, l),
+            _ => {
+                if desktop::tray(h, m, l) {
+                    input(|i| i.quit = true);
+                }
+                return DefWindowProcW(h, m, w, l);
+            }
         }
     }
     LRESULT(0)
@@ -147,27 +163,22 @@ fn main() {
     // One Overgrove is enough: a second start brings the first to the front.
     // After an install or update the window before this one may still be closing.
     let again = std::env::args().any(|a| a == "--again");
+    let ask = desktop::Ask::from(std::env::args());
     if !tried && !setup::wanted() {
         if let (false, Ok(w)) = (again, unsafe { FindWindowW(w!("Overgrove"), None) }) {
-            unsafe {
-                if IsIconic(w).as_bool() {
-                    let _ = ShowWindow(w, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(w);
-            }
-            return;
+            return desktop::hand_over(w, ask);
         }
         setup::refresh();
     }
     update::tidy();
     report::watch(&root);
-    if let Err(e) = run() {
+    if let Err(e) = run(ask) {
         let s = HSTRING::from(format!("Overgrove could not start its window. Updating your graphics driver usually fixes this.\n\n{e}"));
         unsafe { MessageBoxW(None, &s, w!("Overgrove"), MB_ICONERROR) };
     }
 }
 
-fn run() -> Result<()> {
+fn run(ask: Option<desktop::Ask>) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let me = GetModuleHandleW(None)?;
@@ -180,6 +191,9 @@ fn run() -> Result<()> {
         DragAcceptFiles(hwnd, true);
 
         let mut app = App::new(hwnd, std::env::var_os("OVERGROVE_TEX").filter(|v| !v.is_empty()).map(PathBuf::from));
+        if let Some(a) = ask {
+            app.asked(a);
+        }
         let mut gpu_accel = app.store.settings.gpu_acceleration;
         let mut gfx = Gfx::new(hwnd, app.tex_dir(), gpu_accel)?;
         let mut ui = Ui::new(&gfx.dev)?;
@@ -209,9 +223,18 @@ fn run() -> Result<()> {
                 }
                 MsgWaitForMultipleObjectsEx(None, 1, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
-            if input(|i| i.closed) || app.quit || script.done {
+            // While a game runs, the player may have chosen that closing the window only puts it in the tray.
+            if input(|i| i.closed) && app.waits_in_tray() {
+                desktop::hide(hwnd);
+                input(|i| i.closed = !desktop::away());
+            }
+            if input(|i| i.closed || i.quit) || app.quit || script.done {
+                desktop::tidy(hwnd);
                 access::close(hwnd);
                 return Ok(());
+            }
+            if let Some(a) = input(|i| i.asked.take()) {
+                app.asked(a);
             }
             app.tick();
             if app.store.settings.gpu_acceleration != gpu_accel {
@@ -227,7 +250,7 @@ fn run() -> Result<()> {
                 win::tidy();
             }
             // Behind the game, or minimised: no drawing, and the large buffers go back to Windows.
-            let hidden = IsIconic(hwnd).as_bool() || (app.resting() && GetForegroundWindow() != hwnd);
+            let hidden = desktop::away() || IsIconic(hwnd).as_bool() || (app.resting() && GetForegroundWindow() != hwnd);
             if hidden {
                 if !asleep {
                     asleep = true;
@@ -252,6 +275,9 @@ fn run() -> Result<()> {
                 gfx.reload();
                 ui.forget_images();
             }
+            if std::mem::take(&mut app.new_textures) {
+                gfx.reload();
+            }
             let night = match app.store.settings.theme_mode.as_str() {
                 "light" => false,
                 "dark" => true,
@@ -265,7 +291,10 @@ fn run() -> Result<()> {
 
             let dt = last.elapsed().as_secs_f32().min(0.1);
             last = Instant::now();
-            let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+            // Bigger only as far as every page still has the room it was drawn for.
+            let dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
+            let room = (size.0 as f32 / dpi / 920.0).min(size.1 as f32 / dpi / 640.0).max(1.0);
+            let scale = dpi * app.text_size().min(room);
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
             let _ = ScreenToClient(hwnd, &mut c);
@@ -314,6 +343,10 @@ fn run() -> Result<()> {
             access::publish(&ui.nodes, ui.focus, app.said(), scale);
             input(|i| (i.hand, i.beam) = (ui.hand, ui.beam));
             script.step(&mut app, Some((&gfx, &back)));
+            if let Some(to) = app.card_to.take() {
+                let ok = card(&app, &mut ui, &gfx, &to).is_ok();
+                app.card_done(&to, ok);
+            }
             drop(back);
             // Full speed while something answers the player, about 60 a second for drifting clouds, 30 behind another window.
             if ui.moving || !app.scene.calm() || ui.mouse != was || ui.down {
@@ -379,6 +412,19 @@ impl Script {
         }
     }
 }
+/// Draws the recap again on its own, large enough to share.
+fn card(app: &App, ui: &mut Ui, g: &Gfx, to: &std::path::Path) -> Result<()> {
+    const K: f32 = 2.5;
+    let [w, h] = app::recap::CARD;
+    let d = D3D11_TEXTURE2D_DESC { Width: (w * K) as u32, Height: (h * K) as u32, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, ..Default::default() };
+    let mut t = None;
+    unsafe { g.dev.CreateTexture2D(&d, None, Some(&mut t))? };
+    let t = t.unwrap();
+    ui.begin(&t, K)?;
+    app.draw_card(ui, g, ui::r(0.0, 0.0, w, h), 0.0);
+    ui.end()?;
+    shot(g, &t, &to.to_string_lossy())
+}
 fn shot(g: &Gfx, t: &ID3D11Texture2D, path: &str) -> Result<()> {
     unsafe {
         let mut d = D3D11_TEXTURE2D_DESC::default();
@@ -396,7 +442,8 @@ fn shot(g: &Gfx, t: &ID3D11Texture2D, path: &str) -> Result<()> {
             px.extend(row.chunks(4).flat_map(|p| [p[2], p[1], p[0]]));
         }
         g.ctx.Unmap(&s, 0);
-        if let Ok(f) = std::fs::File::create(path) {
+        {
+            let f = std::fs::File::create(path)?;
             let mut e = png::Encoder::new(std::io::BufWriter::new(f), d.Width, d.Height);
             e.set_color(png::ColorType::Rgb);
             if let Ok(mut w) = e.write_header() {

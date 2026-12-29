@@ -133,6 +133,12 @@ impl Mesh {
         }
         let (u, v) = if outer { (ou, ov) } else { (u, v) };
         let g = if !outer { 0.0 } else if part == Limb::Head { 0.5 } else { 0.25 };
+        let mut m = Mesh::default();
+        m.shell([u, v], [w as f32 / -2.0, drop - h as f32 / 2.0, d as f32 / -2.0], [w, h, d], g);
+        m
+    }
+    /// A box in pixels, with its six sides laid out on the texture the way all of Minecraft's models do it.
+    pub fn shell(&mut self, [u, v]: [u8; 2], low: P, [w, h, d]: [u8; 3], grow: f32) {
         let areas: [[u8; 4]; 6] = [
             [u + d, v, w, d],
             [u + d + w, v, w, d],
@@ -141,16 +147,16 @@ impl Mesh {
             [u + d + w, v + d, d, h],
             [u, v + d, d, h],
         ];
-        let half = [w as f32 / 2.0 + g, h as f32 / 2.0 + g, d as f32 / 2.0 + g];
-        let mut m = Mesh::default();
+        let size = [w, h, d];
         for (i, f) in FACES.iter().enumerate() {
-            let p = f.1.map(|c| {
-                let q = [0, 1, 2].map(|k| (c[k] * 2 - 1) as f32 * half[k]);
-                [q[0], q[1] + drop, q[2]]
-            });
-            m.quad(p, i, 0, areas[i], FULL, [1.0; 2]);
+            let p = f.1.map(|c| [0, 1, 2].map(|k| low[k] + if c[k] == 1 { size[k] as f32 + grow } else { -grow }));
+            self.quad(p, i, 0, areas[i], FULL, [1.0; 2]);
         }
-        m
+    }
+    /// A whole picture hanging upright, by its middle.
+    pub fn hang(&mut self, [x, y, z]: P, [w, h]: [f32; 2]) {
+        let (w, h) = (w / 2.0, h / 2.0);
+        self.quad([[x - w, y - h, z], [x + w, y - h, z], [x + w, y + h, z], [x - w, y + h, z]], 2, 0, [0, 0, 1, 1], FULL, [1.0; 2]);
     }
     /// A cape in skin pixels, hanging from the top of the player's back.
     pub fn cape() -> Mesh {
@@ -865,6 +871,22 @@ pub struct Island {
     pub falls: Mesh,
     /// What stays under the player's feet in the wardrobe: closed on every side.
     pub patch: Mesh,
+    pub ground: Ground,
+}
+/// How high an animal stands on each block, where it can.
+#[derive(Default)]
+pub struct Ground(Vec<Option<i8>>);
+impl Ground {
+    pub fn at(&self, [x, z]: [i32; 2]) -> Option<i32> {
+        (x.abs() <= R && z.abs() <= R).then(|| self.0[((z + R) * N + x + R) as usize]).flatten().map(i32::from)
+    }
+    fn of(w: &World) -> Ground {
+        let open = |x, y, z| matches!(w.kind(x, y, z), None | Some(Kind::Cross | Kind::Flat));
+        Ground((-R..=R).flat_map(|z| (-R..=R).map(move |x| (x, z))).map(|(x, z)| {
+            let y = w.floor(x, z);
+            (y > LOW && open(x, y, z) && open(x, y + 1, z)).then_some(y as i8)
+        }).collect())
+    }
 }
 
 pub fn island(biome: &str, tiles: &mut Tiles) -> Island {
@@ -874,7 +896,7 @@ pub fn island(biome: &str, tiles: &mut Tiles) -> Island {
 pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, spawn: Option<[i32; 3]>, tiles: &mut Tiles) -> Island {
     let mut w = if replace { World::empty() } else { generate(biome) };
     apply_edits(&mut w, edits);
-    let mut out = Island::default();
+    let mut out = Island { ground: Ground::of(&w), ..Default::default() };
     let layers: Vec<[u16; 3]> = w
         .types
         .iter()
@@ -1058,9 +1080,13 @@ pub fn water_colour(biome: &str) -> [f32; 3] {
 
 pub fn encode_share_code(file: &IslandFile) -> Result<String, String> {
     let json = serde_json::to_vec(file).map_err(|e| format!("Could not encode island: {e}"))?;
+    Ok(format!("OG1:{}", letters(&json)))
+}
+/// Base64 that survives chats and links; `net::base64` reads it back.
+pub fn letters(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::from("OG1:");
-    for chunk in json.chunks(3) {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
         let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
@@ -1074,7 +1100,7 @@ pub fn encode_share_code(file: &IslandFile) -> Result<String, String> {
             out.push(ALPHABET[(n & 63) as usize] as char);
         }
     }
-    Ok(out)
+    out
 }
 
 pub fn decode_share_code(code: &str) -> Result<IslandFile, String> {

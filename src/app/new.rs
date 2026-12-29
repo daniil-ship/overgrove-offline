@@ -198,7 +198,12 @@ impl App {
                 u.clip_to(None);
             }
         }
-        if u.button("import file", r(x, foot, iw, 48.0), Kind::Primary, Some("folder"), "Open a modpack or instance file", "", true) {
+        let half = (iw - 8.0) / 2.0;
+        if u.button("import code", r(x, foot, half, 48.0), Kind::Quiet, Some("copy"), "Paste a code", "From a friend who chose Copy share code in Options", !self.busy("from code")) {
+            self.build_from_code();
+            return;
+        }
+        if u.button("import file", r(x + half + 8.0, foot, half, 48.0), Kind::Primary, Some("folder"), "Open a file", "A modpack or an instance", true) {
             if let Some(f) = win::pick(self.hwnd, "Open a modpack or instance", "Modpacks and instances (*.mrpack, *.zip)|*.mrpack;*.zip") {
                 self.sheet = None;
                 self.bring(f);

@@ -30,6 +30,11 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | `src/app/settings.rs` | Settings, accounts, privacy page, bug report |
 | `src/app/welcome.rs`, `src/setup.rs` | Installer window; copying, shortcuts, Windows' program list, uninstall |
 | `src/access.rs` | Screen readers (UI Automation): every control drawn is published by name |
+| `src/life.rs` | Animals and weather: the game's own models and textures, drawn by `gfx.rs` |
+| `src/modset.rs`, `src/app/mods.rs` | Earlier setups, what's new, lists, version change, the search for a broken mod, share codes |
+| `src/desktop.rs` | Desktop shortcuts, the taskbar list, the tray icon, handing a second start to the first |
+| `src/app/recap.rs`, `core/src/recap.rs` | Your time in Minecraft: the card, and the days it counts |
+| `core/src/realms.rs` | The player's list of Realms |
 | `src/update.rs`, `src/config.rs` | Overgrove's own updates; the three values the publisher fills in |
 | `core/` | Versions, downloads, Java, every mod loader, accounts, starting the game, skin pack, import and export |
 
@@ -44,6 +49,8 @@ Arguments: `--install` (no window), `--uninstall [--quiet]`, `--portable`. A fil
 - Horizon starts only for an account that owns Minecraft: it has no demo and would play the whole game. The sign-in goes to its standard input, never to a file or the command line.
 - Horizon, its mods and Adoptium's Java are used only when their SHA-256 matches.
 - While an instance is being played it can't be deleted, repaired or optimized, and Overgrove doesn't update itself.
+- Share codes carry only Modrinth and Horizon IDs and a fixed list of harmless game settings, and everything read from one is checked. There is no server behind them.
+- Mods Horizon's library withdraws are switched off, never deleted.
 - NameMC is opened in the player's browser, never read by the launcher.
 
 ## Why there are no gaps

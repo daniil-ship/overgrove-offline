@@ -3,7 +3,7 @@
 //! The rule that ties all motion together: change starts at the player's feet and travels outward as a ring.
 //! Another instance rebuilds the ground along that ring, the wardrobe draws the ring in until only the player's own
 //! patch is left, and Play sends obsidian up through it to build a real portal.
-use crate::math::*;
+use crate::{life::Fall, math::*};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
@@ -126,6 +126,10 @@ pub struct Scene {
     pub fill: f32,
     /// How far Minecraft's textures have spread over the bare clay.
     pub painted: f32,
+    /// What should be falling, and what still is and how much.
+    pub weather: Option<Fall>,
+    pub falling: (Fall, f32),
+    pub animals: bool,
 }
 
 impl Scene {
@@ -134,7 +138,7 @@ impl Scene {
         Scene {
             page: Page::Home, act: Act::Idle, progress: 0.0, motion, hour: 12.0, pointer: [0.0; 2], turn: 0.0, size: [1280.0, 800.0], clock: 0.0,
             biome: biome.into(), biome_style: biome.into(), slim: false, hold: false, preview_pose: PreviewPose::Idle, preview_paused: false, preview_clock: 0.4, island_edit: false, orbit_yaw: -35.0, orbit_pitch: 28.0, orbit_dist: 48.0, orbit_target: [0.5, 0.5, 0.0], spawn: [0.5, 0.0, 0.5], old: None, wave: 1e3, s: Springs::default(), pose: Pose::Idle, pose_for: 0.0, act_for: 0.0, joints: [0.0; 12], cape_angle: 9.0, fresh: true,
-            now_ring: [0.0, -10.0], old_ring: [0.0, 1e3], eye: [0.0; 3], eye_turn: [0.0; 2], limbs: [i; 6], cape: i, tool: None, player_visible: true, built: 0.0, lit: 0.0, glow: 0.0, fill: 0.0, painted: 0.0,
+            now_ring: [0.0, -10.0], old_ring: [0.0, 1e3], eye: [0.0; 3], eye_turn: [0.0; 2], limbs: [i; 6], cape: i, tool: None, player_visible: true, built: 0.0, lit: 0.0, glow: 0.0, fill: 0.0, painted: 0.0, weather: None, falling: (Fall::Rain, 0.0), animals: true,
         }
     }
 
@@ -273,6 +277,15 @@ impl Scene {
             }
         }
         self.aim();
+        // One kind stops before the next begins. Frozen drops in the air would only look broken.
+        let want = self.weather.filter(|_| self.motion && !self.wardrobe());
+        if want == Some(self.falling.0) {
+            self.falling.1 = (self.falling.1 + dt * 0.7).min(1.0);
+        } else if self.falling.1 > 0.0 {
+            self.falling.1 = (self.falling.1 - dt * 1.4).max(0.0);
+        } else if let Some(f) = want {
+            self.falling.0 = f;
+        }
         if self.fresh {
             // The window opens on the camera's mark; the land grows in.
             self.fresh = false;

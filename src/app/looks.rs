@@ -159,7 +159,9 @@ impl App {
         }
         let hint = "Drag to turn · Drop a PNG to upload";
         let hw = u.measure(hint, 13.0, false) + 20.0;
-        u.text(hint, stage_cx - hw / 2.0 + 10.0, h - 102.0, hw, 13.0, false, t.soft);
+        let b = r(stage_cx - hw / 2.0, h - 112.0, hw, 30.0);
+        u.fill(b, 10.0, t.panel);
+        u.centred(hint, b, 13.0, false, t.soft);
         let poses = [
             (PreviewPose::Idle, "Idle"),
             (PreviewPose::Walk, "Walk"),
@@ -196,11 +198,13 @@ impl App {
         match self.rail {
             Rail::Skins => {
                 let bw = u.button_width("New", true, false);
-                let uw = u.button_width("Upload", true, false);
                 let items: Vec<String> = ["Paint a new one", "Open a skin file", "Copy a player's skin or URL", "Find one on NameMC"].map(String::from).into();
                 let b = r(p.x + p.w - 20.0 - bw, p.y + 20.0, bw, 44.0);
+                // With very large text there is only room for its icon.
+                let full = u.button_width("Upload", true, false);
+                let (uw, upload) = if x + full + 8.0 > b.x { (44.0, "") } else { (full, "Upload") };
                 let ub = r(b.x - 8.0 - uw, p.y + 20.0, uw, 44.0);
-                if u.button("upload skin", ub, Kind::Quiet, Some("import"), "Upload", "Upload a PNG skin file", self.textures) {
+                if u.button("upload skin", ub, Kind::Quiet, Some("import"), upload, "Upload a PNG skin file", self.textures) {
                     if let Some(f) = win::pick(self.hwnd, "Upload a skin file", "Minecraft skin (*.png)|*.png") {
                         match std::fs::read(&f) {
                             Ok(b) => self.new_skin(&f.file_stem().unwrap_or_default().to_string_lossy(), &b),

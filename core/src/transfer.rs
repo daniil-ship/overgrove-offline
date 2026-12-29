@@ -154,10 +154,10 @@ pub fn duplicate(store: &mut Store, id: &str, name: &str, progress: Progress) ->
     let from = store.root.join("instances").join(&old.id);
     let mut files = Vec::new();
     walk(&from, "", &mut files)?;
-    let skip = ["instance.json", "latest.log", "minecraft/logs/", "minecraft/crash-reports/"];
+    let skip = ["instance.json", "latest.log", "setups/", "hunt.json", "minecraft/logs/", "minecraft/crash-reports/"];
     files.retain(|f| !skip.iter().any(|s| f.rel.starts_with(s)) && !f.rel.ends_with("session.lock"));
     build(store, name, &old.version, old.loader, |i, dir| {
-        let new = Instance { id: i.id.clone(), name: i.name.clone(), last_played: 0, total_seconds: 0, ..old.clone() };
+        let new = Instance { id: i.id.clone(), name: i.name.clone(), last_played: 0, total_seconds: 0, sessions: vec![], days: Default::default(), ..old.clone() };
         *i = new;
         copy_all(&files, dir, progress)
     })

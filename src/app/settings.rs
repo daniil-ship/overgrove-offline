@@ -12,7 +12,7 @@ pub enum Part {
 }
 const PRIVACY: [(&str, &str); 6] = [
     ("Overgrove keeps to this PC", "Your instances, worlds, skins, settings and logs are files in Overgrove's folder. There is no Overgrove server, no account with us, no statistics and no advertising."),
-    ("What it talks to", "Mojang and Microsoft, for the game and for signing in. Fabric, Quilt, Forge and NeoForge, when you use them. Modrinth, when you browse, add or update something. Horizon's library and its files on GitHub, when an instance uses Horizon. Adoptium, when you install its Java. mclo.gs, when you share a log. GitHub, to look for a new Overgrove. The servers you save, to ask who is online. Each of them sees your internet address, as any website does."),
+    ("What it talks to", "Mojang and Microsoft, for the game, for signing in and for the list of your Realms. Fabric, Quilt, Forge and NeoForge, when you use them. Modrinth, when you browse, add or update something. Horizon's library and its files on GitHub, when an instance uses Horizon. Adoptium, when you install its Java. mclo.gs, when you share a log. GitHub, to look for a new Overgrove. The servers you save, to ask who is online. Each of them sees your internet address, as any website does."),
     ("Signing in", "You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it."),
     ("Discord", "Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn any of this off under Game."),
     ("Bug reports", "Nothing is sent by itself. A report opens in your browser with your Windows name, keys and network addresses taken out, and you decide whether to post it. Sharing a log uploads it to mclo.gs, cleaned in the same way, where anyone with the link can read it."),
@@ -100,18 +100,22 @@ impl App {
         self.default_jvm = jvm;
         y += 98.0;
 
-        u.text("After launching Minecraft", x, y + 4.0, iw - 220.0, 15.0, true, t.ink);
-        u.text("What Overgrove does once the game opens", x, y + 24.0, iw - 220.0, 13.0, false, t.soft);
-        let mut bx = x + iw - 210.0;
-        for (val, label) in [("keep", "Keep open"), ("minimize", "Minimize")] {
-            let bw = 101.0;
-            if self.choice(u, label, r(bx, y + 4.0, bw, 38.0), self.store.settings.after_launch == val) {
+        u.text("While you play", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut bx = x;
+        for (val, label) in [("keep", "Stay open"), ("minimize", "Minimize"), ("tray", "Only in the tray")] {
+            let bw = u.measure(label, 15.0, true) + 28.0;
+            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.store.settings.after_launch == val) {
                 self.store.settings.after_launch = val.into();
                 self.save();
             }
             bx += bw + 8.0;
         }
-        y += 58.0;
+        let more = match self.store.settings.after_launch.as_str() {
+            "tray" => "The window closes, an icon waits by the clock, and Overgrove comes back when you quit the game",
+            "minimize" => "The window goes to the taskbar once the game opens",
+            _ => "The window stays behind the game and stops drawing",
+        };
+        y += 74.0 + u.block(more, x, y + 72.0, iw, 13.0, false, t.soft) + 16.0;
 
         let s = self.store.settings.clone();
         for (key, words, more, on) in [
@@ -163,6 +167,18 @@ impl App {
         }
         y += 80.0;
 
+        u.text("Text size", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut bx = x;
+        for (val, label) in [("tiny", "Very small"), ("small", "Small"), ("normal", "Normal"), ("large", "Large"), ("huge", "Very large")] {
+            let bw = u.measure(label, 15.0, true) + 24.0;
+            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.store.settings.text_size == val) {
+                self.store.settings.text_size = val.into();
+                self.save();
+            }
+            bx += bw + 4.0;
+        }
+        y += 80.0;
+
         u.text("Accent colour", x, y + 4.0, iw, 15.0, true, t.ink);
         let mut ax = x;
         for (val, label, swatch) in [
@@ -206,6 +222,8 @@ impl App {
         let s = self.store.settings.clone();
         for (key, words, more, on) in [
             ("motion", "Motion", if s.motion { "The world moves" } else { "Everything holds still" }, s.motion),
+            ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
+            ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
             ("gpu accel", "GPU acceleration", if s.gpu_acceleration { "Hardware D3D11 rendering" } else { "Software WARP rendering" }, s.gpu_acceleration),
             ("recent worlds", "Show recent worlds on Home", "Quick-play cards for your latest worlds", s.show_recent_worlds),
             ("compact instances", "Compact instance list", "Fit more instances on screen at once", s.compact_instances),
@@ -214,6 +232,8 @@ impl App {
                 let s = &mut self.store.settings;
                 match key {
                     "motion" => s.motion = !on,
+                    "weather" => s.weather = !on,
+                    "animals" => s.animals = !on,
                     "gpu accel" => s.gpu_acceleration = !on,
                     "recent worlds" => s.show_recent_worlds = !on,
                     _ => s.compact_instances = !on,

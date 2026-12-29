@@ -55,6 +55,15 @@ pub struct VisualProfile {
     pub disabled_files: Vec<String>,
 }
 
+/// Things that are turned on and off together, such as "PvP".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModList {
+    pub name: String,
+    /// Modrinth project ids, or file names for what isn't from there: both outlive an update.
+    #[serde(default)]
+    pub holds: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub started: u64,
@@ -82,6 +91,9 @@ pub struct Instance {
     pub total_seconds: u64,
     #[serde(default)]
     pub sessions: Vec<SessionRecord>,
+    /// Seconds played on each day, counted from 1970.
+    #[serde(default)]
+    pub days: std::collections::BTreeMap<u32, u32>,
     /// None = use Settings.
     #[serde(default)]
     pub memory_mb: Option<u32>,
@@ -102,6 +114,8 @@ pub struct Instance {
     pub active_profile: String,
     #[serde(default)]
     pub auto_backup: bool,
+    #[serde(default)]
+    pub lists: Vec<ModList>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -135,11 +149,17 @@ pub struct Settings {
     pub compact_instances: bool,
     pub default_jvm_args: String,
     pub default_fullscreen: bool,
-    /// "keep" or "minimize"
+    /// "keep", "minimize" or "tray"
     pub after_launch: String,
     pub discord_username: bool,
     pub discord_standby: bool,
     pub gpu_acceleration: bool,
+    /// "tiny", "small", "normal", "large" or "huge"
+    pub text_size: String,
+    pub weather: bool,
+    pub animals: bool,
+    /// Keep a copy before an instance moves to another Minecraft version.
+    pub back_up_first: bool,
 }
 
 impl Default for Settings {
@@ -164,6 +184,10 @@ impl Default for Settings {
             discord_username: true,
             discord_standby: true,
             gpu_acceleration: true,
+            text_size: "normal".into(),
+            weather: true,
+            animals: true,
+            back_up_first: true,
         }
     }
 }
@@ -241,6 +265,7 @@ impl Store {
             last_played: 0,
             total_seconds: 0,
             sessions: Vec::new(),
+            days: Default::default(),
             memory_mb: None,
             java: None,
             jvm_args: String::new(),
@@ -249,6 +274,7 @@ impl Store {
             profiles: Vec::new(),
             active_profile: String::new(),
             auto_backup: false,
+            lists: Vec::new(),
         };
         self.save_instance(&i)?;
         self.instances.push(i.clone());

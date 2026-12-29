@@ -570,11 +570,38 @@ fn latest_cached_horizon(base: &Path) -> Option<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_dir() && e.path().extension().is_none_or(|x| x != "part"))
+        .filter(|e| e.path().is_dir() && e.path().extension().is_none_or(|x| x != "part" && x != "old"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
     dirs.into_iter().find_map(|(_, d)| find_horizon_exe(&d))
+}
+
+/// The mod and shader APIs the newest Horizon here takes, from its own mouth. Before the first download, today's.
+pub fn horizon_apis(root: &Path) -> [Vec<String>; 2] {
+    let client = latest_cached_horizon(&root.join("horizon")).map(|e| e.with_file_name("horizon-client.exe")).filter(|e| e.is_file());
+    let said = client.and_then(|e| Command::new(e).arg("--launch-api").stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output().ok()).and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+    ["mod", "shader"].map(|kind| {
+        let list: Vec<String> = said.iter().flat_map(|v| v["content"][kind]["api"].as_array()).flatten().filter_map(|a| a.as_str().map(String::from)).collect();
+        if list.is_empty() { vec!["0.2".into()] } else { list }
+    })
+}
+/// Removes builds of Horizon that a newer one has replaced: 300 MB each. The one before it stays as a spare.
+fn tidy_horizon(base: &Path, runs: &Path) {
+    let mut old: Vec<PathBuf> = fs::read_dir(base).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir() && !runs.starts_with(p) && p.file_name().is_some_and(|n| n != "resources")).collect();
+    // Their names are the times they were made.
+    old.sort();
+    let spare = old.iter().rposition(|p| p.extension().is_none() && find_horizon_exe(p).is_some());
+    for (n, p) in old.iter().enumerate() {
+        if Some(n) == spare || p.extension().is_some_and(|x| x == "part") {
+            continue;
+        }
+        // A folder with a running game in it can't be renamed, so it is left whole.
+        let gone = p.with_extension("old");
+        if *p == gone || fs::rename(p, &gone).is_ok() {
+            let _ = fs::remove_dir_all(gone);
+        }
+    }
 }
 
 /// The sign-in as Horizon reads it from standard input, so the token never touches the disk.
@@ -826,6 +853,8 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         if let Some(world) = j.strip_prefix("world:").map(str::trim).filter(|w| !w.is_empty()) {
             args.push("--quickPlaySingleplayer".into());
             args.push(world.into());
+        } else if j.starts_with("realm:") {
+            return Err("Horizon can't join Realms. Choose another instance for it.".into());
         } else {
             args.push("--quickPlayMultiplayer".into());
             args.push(j.into());
@@ -848,7 +877,8 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
     check_id(&instance.id)?;
     let join = join.map(str::trim).filter(|j| !j.is_empty());
     let world_join = join.and_then(|j| j.strip_prefix("world:")).map(str::trim).filter(|w| !w.is_empty());
-    let server_join = if world_join.is_some() { None } else { join };
+    let realm_join = join.and_then(|j| j.strip_prefix("realm:")).filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()));
+    let server_join = if world_join.is_some() || realm_join.is_some() { None } else { join };
     let address = server_join.map(|j| parse_address(j).ok_or_else(|| format!("\"{j}\" isn't a server address."))).transpose()?;
     let demo = matches!(who, Player::Demo);
     let (version, install) = meta::resolve(root, mc, instance.loader, instance.loader_version.as_deref(), &s.cancel)?;
@@ -1010,6 +1040,9 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
     }
     if let Some(world) = world_join.filter(|_| supports_quick_play(&version)) {
         args.extend(["--quickPlaySingleplayer".into(), world.into()]);
+    }
+    if let Some(realm) = realm_join.filter(|_| supports_quick_play(&version)) {
+        args.extend(["--quickPlayRealms".into(), realm.into()]);
     }
     // Added after filling, so nothing typed as an address is ever treated as a placeholder.
     if let Some((host, port)) = address.filter(|_| !env.features.contains(&"is_quick_play_multiplayer")) {
@@ -1177,6 +1210,9 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
                 playing = true;
                 *lock(&s.playing_since) = Some(Instant::now());
                 s.set(Phase::Playing, "Playing", 1.0);
+                if let Some(base) = ready.java.ancestors().find(|p| p.file_name().is_some_and(|n| n == "horizon")).filter(|b| b.join("resources").is_dir()) {
+                    tidy_horizon(base, &ready.java);
+                }
             } else {
                 // Real milestones from the game's own output.
                 let log = log_head(&ready.log);
@@ -1233,6 +1269,25 @@ mod tests {
         assert!(failure_reason(log, Some(1)).contains("IllegalStateException: boom"));
         assert!(failure_reason("java.lang.OutOfMemoryError", Some(1)).contains("memory"));
         assert!(failure_reason("", None).contains("unknown"));
+    }
+
+    #[test]
+    fn old_horizons_go_but_one() {
+        let base = std::env::temp_dir().join(format!("overgrove-old-{}", std::process::id())).join("horizon");
+        for d in ["2026-01", "2026-02", "2026-03", "2026-04", "2025-12.old"] {
+            fs::create_dir_all(base.join(d).join("x")).unwrap();
+            fs::write(base.join(d).join("x/horizon-client.exe"), "").unwrap();
+        }
+        fs::create_dir_all(base.join("resources/26.4.1")).unwrap();
+        fs::create_dir_all(base.join("2026-05.part")).unwrap();
+        // 01 is still open in another window.
+        let open = fs::File::open(base.join("2026-01/x/horizon-client.exe")).unwrap();
+        tidy_horizon(&base, &base.join("2026-04/x/horizon-client.exe"));
+        let left = || { let mut l: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); l.sort(); l };
+        assert_eq!(left(), ["2026-01", "2026-03", "2026-04", "2026-05.part", "resources"]);
+        assert!(base.join("2026-01/x/horizon-client.exe").exists());
+        drop(open);
+        fs::remove_dir_all(base.parent().unwrap()).unwrap();
     }
 
     #[test]

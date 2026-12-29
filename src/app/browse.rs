@@ -33,7 +33,7 @@ pub struct Browse {
     loading: bool,
     typed: Option<(String, Instant)>,
     open: Option<Detail>,
-    horizon_index: Option<Result<std::sync::Arc<Vec<crate::horizon_mods::HorizonProject>>, String>>,
+    horizon_index: Option<Result<std::sync::Arc<crate::horizon_mods::Library>, String>>,
     horizon_loading: bool,
 }
 impl Default for Browse {
@@ -89,7 +89,8 @@ impl App {
         if self.is_horizon() {
             if self.browse.horizon_index.is_none() && !self.browse.horizon_loading {
                 self.browse.horizon_loading = true;
-                self.later(crate::horizon_mods::fetch_index, |a, r| {
+                let root = self.store.root.clone();
+                self.later(move || crate::horizon_mods::fetch_index(&root), |a, r| {
                     a.browse.horizon_loading = false;
                     a.browse.horizon_index = Some(r.map(std::sync::Arc::new));
                 });
@@ -656,20 +657,7 @@ impl App {
         match part {
             Part::About => {
                 let blocks = match &d.project { Some(Ok((_, b))) => b.clone(), _ => vec![] };
-                for b in &blocks {
-                    let (s, size, bold, dx) = match b { Block::Title(s) => (s, 18.0, true, 0.0), Block::Text(s) => (s, 15.0, false, 0.0), Block::Point(s) => (s, 15.0, false, 18.0) };
-                    if bold && y > top {
-                        y += 10.0;
-                    }
-                    let bh = u.block_height(s, iw - dx, size, bold);
-                    if y + bh > view.y && y < view.y + view.h {
-                        u.block(s, x + dx, y, iw - dx, size, bold, t.ink);
-                        if dx > 0.0 {
-                            u.fill(r(x + 4.0, y + 7.0, 5.0, 5.0), 2.5, t.soft);
-                        }
-                    }
-                    y += bh + if dx > 0.0 { 6.0 } else { 12.0 };
-                }
+                y = mods::blocks(u, &blocks, x, top, iw, view);
                 if blocks.is_empty() {
                     u.text("Its author wrote no description.", x, y, iw, 15.0, false, t.soft);
                 }

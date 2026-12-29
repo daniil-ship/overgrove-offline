@@ -4,11 +4,9 @@ use crate::{
     net, update,
 };
 use serde::Deserialize;
-use std::{borrow::Cow, fs};
+use std::{borrow::Cow, fs, path::Path};
 
 const INDEX: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
-/// shortcut: the mod API of today's Horizon, raise it when `horizon-client --launch-api` lists another.
-const API: &str = "0.2";
 
 /// The library as it arrives: 7 MB, of which a sliver is kept. Its words stay in the download until then,
 /// or thousands of freed scraps would hold on to memory for good.
@@ -63,12 +61,30 @@ struct RawFile<'a> {
     sha256: Cow<'a, str>,
 }
 /// One file by its checksum, or every version of a project when there is none.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Revoked {
     #[serde(default)]
     id: String,
     #[serde(default)]
     sha256: String,
+    #[serde(default)]
+    reason: String,
+}
+impl Revoked {
+    fn means(&self, id: &str, sha256: &str) -> bool {
+        if self.sha256.is_empty() { self.id == id } else { self.sha256.eq_ignore_ascii_case(sha256) }
+    }
+}
+/// What this Horizon can use, and what the library has taken back.
+pub struct Library {
+    projects: Vec<HorizonProject>,
+    revoked: Vec<Revoked>,
+}
+impl std::ops::Deref for Library {
+    type Target = [HorizonProject];
+    fn deref(&self) -> &[HorizonProject] {
+        &self.projects
+    }
 }
 #[derive(Debug)]
 pub struct HorizonProject {
@@ -128,34 +144,79 @@ impl HorizonProject {
     }
 }
 
-pub fn fetch_index() -> Result<Vec<HorizonProject>, String> {
+pub fn fetch_index(root: &Path) -> Result<Library, String> {
     let data = net::bytes(INDEX, 24 << 20)?;
-    serde_json::from_slice(&data).map(usable).map_err(|_| "Horizon's library sent an answer Overgrove doesn't understand.".into())
+    let apis = overgrove_core::horizon_apis(root);
+    serde_json::from_slice(&data).map(|i| usable(i, &apis)).map_err(|_| "Horizon's library sent an answer Overgrove doesn't understand.".into())
 }
 
-fn usable(index: Index) -> Vec<HorizonProject> {
+fn usable(index: Index, [mods, shaders]: &[Vec<String>; 2]) -> Library {
     let Index { projects, revoked } = index;
     let keep = |p: RawProject| {
-        let plain = !p.id.is_empty() && p.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b));
-        if !plain || kind_of(&p.kind).is_none() {
+        if !plain(&p.id) || kind_of(&p.kind).is_none() {
             return None;
         }
-        let needs_api = matches!(&*p.kind, "mod" | "shader");
+        let api = match &*p.kind { "mod" => Some(mods), "shader" => Some(shaders), _ => None };
         let v = p.versions.into_iter().find(|v| {
             let f = &v.file;
-            (!needs_api || v.api == API)
+            api.is_none_or(|a| a.iter().any(|a| *a == v.api))
                 && f.name.ends_with(place_of(&p.kind).1)
                 && f.url.starts_with("https://github.com/")
                 && f.url.contains("/releases/download/")
                 && (1..=64 << 20).contains(&f.size)
                 && f.sha256.len() == 64
-                && !revoked.iter().any(|r| if r.sha256.is_empty() { r.id == p.id } else { r.sha256.eq_ignore_ascii_case(&f.sha256) })
+                && !revoked.iter().any(|r| r.means(&p.id, &f.sha256))
         })?;
         let file = HorizonFile { url: v.file.url.into(), size: v.file.size, sha256: v.file.sha256.into() };
         let versions = [HorizonVersion { version: v.version.into(), published: v.published.into(), dependencies: v.dependencies, file }];
         Some(HorizonProject { id: p.id.into(), kind: p.kind.into(), name: p.name.into(), summary: p.summary.into(), authors: p.authors, icon: p.icon.map(Into::into), downloads: p.downloads, versions })
     };
-    projects.into_iter().filter_map(keep).collect()
+    Library { projects: projects.into_iter().filter_map(keep).collect(), revoked }
+}
+
+/// Older versions of Overgrove put mods in `mods`, where Horizon never looks. Moves them where they work.
+pub fn settle(place: &Place) -> Result<(), String> {
+    for f in fs::read_dir(place.game.join("mods")).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".hmod") else { continue };
+        // Named after the mod and its version, such as fps_overlay-3.0.4.
+        let (id, version) = stem.rsplit_once('-').filter(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit())).unwrap_or((stem, ""));
+        let file = format!("horizon-mods/{id}.hmod");
+        let to = place.game.join(&file);
+        if !plain(id) || to.exists() {
+            continue;
+        }
+        let e = |e: std::io::Error| format!("Couldn't move {name} to Horizon's folder: {e}");
+        fs::create_dir_all(place.game.join("horizon-mods")).map_err(e)?;
+        fs::rename(f.path(), &to).map_err(e)?;
+        place.change(|list| {
+            list.retain(|x| x.file != file && x.file != format!("mods/{name}"));
+            list.push(Item { kind: Kind::Mod, project: id.into(), version: version.into(), title: id.replace('_', " "), file, url: String::new(), sha1: String::new(), sha512: String::new(), size: 0, number: version.into(), icon: None, off: false, fits: false, newer: None, withdrawn: String::new() });
+        })?;
+        switch(place, id, true)?;
+    }
+    Ok(())
+}
+fn plain(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+}
+/// Switches off what the library has taken back, such as a mod with a security hole.
+fn withdraw(place: &Place, items: &mut [Item], revoked: &[Revoked]) -> Result<(), String> {
+    for i in items.iter_mut() {
+        let Some(id) = i.file.strip_prefix("horizon-mods/").and_then(|f| f.strip_suffix(".hmod")).map(String::from) else { continue };
+        if !revoked.iter().any(|r| r.id == id || !r.sha256.is_empty()) {
+            continue;
+        }
+        let sum = fs::read(place.path(i)).ok().and_then(|d| update::sha256(&d)).unwrap_or_default();
+        if let Some(r) = revoked.iter().find(|r| r.means(&id, &sum)) {
+            i.withdrawn = if r.reason.is_empty() { "Horizon's library took it back.".into() } else { r.reason.clone() };
+            if !i.off {
+                switch(place, &id, false)?;
+                i.off = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Marks what has a newer version.
@@ -164,11 +225,12 @@ pub fn check_updates(place: &Place) -> Result<Vec<Item>, String> {
     if items.is_empty() {
         return Ok(items);
     }
-    let index = fetch_index()?;
+    let index = fetch_index(place.root())?;
+    withdraw(place, &mut items, &index.revoked)?;
     for i in items.iter_mut().filter(|i| !i.version.is_empty()) {
         let Some(v) = index.iter().find(|p| p.id == i.project).map(|p| &p.versions[0]) else { continue };
         if v.version != i.version {
-            i.newer = Some(Box::new(Version { id: v.version.clone(), project_id: i.project.clone(), version_number: v.version.clone(), version_type: "release".into(), date_published: v.published.clone(), game_versions: vec![], loaders: vec![], files: vec![], dependencies: vec![] }));
+            i.newer = Some(Box::new(Version { id: v.version.clone(), project_id: i.project.clone(), version_number: v.version.clone(), version_type: "release".into(), date_published: v.published.clone(), game_versions: vec![], loaders: vec![], files: vec![], dependencies: vec![], changelog: None }));
         }
     }
     Ok(items)
@@ -196,7 +258,7 @@ fn plan<'a>(index: &'a [HorizonProject], id: &str, have: &[Item]) -> Result<Vec<
 pub fn install(place: &Place, index: &[HorizonProject], id: &str, tick: &dyn Fn(&str, f32) -> bool) -> Result<(), String> {
     for p in plan(index, id, &place.items())? {
         let (v, kind) = (&p.versions[0], p.kind().ok_or("This Horizon can't load that.")?);
-        let item = Item { kind, project: p.id.clone(), version: v.version.clone(), title: p.name.clone(), file: p.path(), url: v.file.url.clone(), sha1: String::new(), sha512: String::new(), size: v.file.size, number: v.version.clone(), icon: p.icon.clone(), off: false, newer: None };
+        let item = Item { kind, project: p.id.clone(), version: v.version.clone(), title: p.name.clone(), file: p.path(), url: v.file.url.clone(), sha1: String::new(), sha512: String::new(), size: v.file.size, number: v.version.clone(), icon: p.icon.clone(), off: false, fits: false, newer: None, withdrawn: String::new() };
         // Checked outside the game folder, and only then moved in. One that is switched off stays off.
         let to = place.path(&item);
         let new = !to.exists();
@@ -254,7 +316,8 @@ mod tests {
             {"name": format!("{id}-1.0.0.{ending}"), "url": format!("https://github.com/a/b/releases/download/x/{id}.{ending}"), "size": 9, "sha256": "a".repeat(64)}}]})
     }
     fn read(projects: Vec<Value>, revoked: Value) -> Vec<HorizonProject> {
-        usable(serde_json::from_str(&json!({"schema": 1, "projects": projects, "revoked": revoked}).to_string()).unwrap())
+        let apis = [vec!["0.1".into(), "0.2".into()], vec!["0.2".into()]];
+        usable(serde_json::from_str(&json!({"schema": 1, "projects": projects, "revoked": revoked}).to_string()).unwrap(), &apis).projects
     }
 
     #[test]
@@ -283,7 +346,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("overgrove-real-{}", std::process::id()));
         let place = Place { game: dir.join("minecraft"), list: dir.join("content.json"), lock: Lock { mc: "26.4.1".into(), loader: Loader::Horizon } };
         fs::create_dir_all(&place.game).unwrap();
-        let mut index = fetch_index().unwrap();
+        let mut index = fetch_index(&dir).unwrap().projects;
         let of = |k| index.iter().filter(|p| p.kind() == Some(k)).count();
         println!("{} mods, {} packs, {} shaders", of(Kind::Mod), of(Kind::ResourcePack), of(Kind::Shader));
         install(&place, &index, "fps_overlay", &|_, _| true).unwrap();
@@ -293,6 +356,27 @@ mod tests {
         index.iter_mut().find(|p| p.id == "fps_overlay").unwrap().versions[0].file.sha256 = "0".repeat(64);
         assert!(install(&place, &index, "fps_overlay", &|_, _| true).unwrap_err().contains("checksum"));
         assert!(!place.path(&i[0]).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn misplaced_mods_move_and_withdrawn_ones_go_off() {
+        let dir = std::env::temp_dir().join(format!("overgrove-settle-{}", std::process::id()));
+        let place = Place { game: dir.join("minecraft"), list: dir.join("content.json"), lock: Lock { mc: "26.4.1".into(), loader: Loader::Horizon } };
+        fs::create_dir_all(place.game.join("mods")).unwrap();
+        for f in ["fps_overlay-3.0.4.hmod", "bad.hmod", "worse-1.hmod", "else.jar"] {
+            fs::write(place.game.join("mods").join(f), f).unwrap();
+        }
+        settle(&place).unwrap();
+        settle(&place).unwrap();
+        let mut items = place.items();
+        assert_eq!(items.iter().map(|i| (i.file.as_str(), i.number.as_str(), i.off)).collect::<Vec<_>>(), [("horizon-mods/bad.hmod", "", false), ("horizon-mods/fps_overlay.hmod", "3.0.4", false), ("horizon-mods/worse.hmod", "1", false)]);
+        assert!(place.game.join("mods/else.jar").exists());
+        let sum = update::sha256(b"worse-1.hmod").unwrap();
+        let revoked = serde_json::from_value::<Vec<Revoked>>(json!([{"id": "bad", "reason": "Unsafe."}, {"id": "worse", "sha256": sum}, {"id": "fps_overlay", "sha256": "0".repeat(64)}])).unwrap();
+        withdraw(&place, &mut items, &revoked).unwrap();
+        assert_eq!(items.iter().map(|i| i.withdrawn.as_str()).collect::<Vec<_>>(), ["Unsafe.", "", "Horizon's library took it back."]);
+        assert_eq!(place.items().iter().map(|i| i.off).collect::<Vec<_>>(), [true, false, true]);
         fs::remove_dir_all(dir).unwrap();
     }
 

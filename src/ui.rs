@@ -204,6 +204,8 @@ fn icon_path(n: &str) -> (&'static str, bool) {
         "back" => ("M14.5 6 L8.5 12 L14.5 18", false),
         "edit" => ("M5 19 V15 L15.5 4.5 L19.5 8.5 L9 19 Z", false),
         "copy" => ("M9 9 H19.5 V19.5 H9 Z M5 15 V4.5 H15", false),
+        "chart" => ("M5 19.5 V13 M12 19.5 V5 M19 19.5 V9.5", false),
+        "news" => ("M6 4 H18 V20 H6 Z M9 8.5 H15 M9 12 H15 M9 15.5 H12.5", false),
         "sync" => ("M19 12 A7 7 0 1 1 16.5 6.6 M16.8 3 V7 H12.8", false),
         "undo" => ("M8 5 L4 9 L8 13 M4 9 H14 A5 5 0 0 1 14 19 H9", false),
         "redo" => ("M16 5 L20 9 L16 13 M20 9 H10 A5 5 0 0 0 10 19 H15", false),

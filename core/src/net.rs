@@ -237,16 +237,21 @@ pub(crate) fn windows_hash<const N: usize>(algorithm: usize, data: &[u8]) -> Opt
 
 /// One web service call: status and JSON answer (null if empty). Never put secrets in the URL.
 pub(crate) fn api(method: &str, url: &str, bearer: Option<&str>, body: Option<(&str, &[u8])>) -> Result<(u16, serde_json::Value), String> {
+    let bearer = bearer.map(|token| format!("Bearer {token}"));
+    api_as(method, url, bearer.as_deref().map(|b| ("Authorization", b)), body)
+}
+/// With one header that says who is asking. It never follows the server elsewhere.
+pub(crate) fn api_as(method: &str, url: &str, who: Option<(&str, &str)>, body: Option<(&str, &[u8])>) -> Result<(u16, serde_json::Value), String> {
     let offline = |e: ureq::Error| format!("Couldn't reach the server. Check your internet connection and try again. ({e})");
     let mut request = ureq::http::Request::builder().method(method).uri(url).header("Accept", "application/json");
-    if let Some(token) = bearer {
-        request = request.header("Authorization", format!("Bearer {token}"));
+    if let Some((name, value)) = who {
+        request = request.header(name, value);
     }
     if let Some((kind, _)) = body {
         request = request.header("Content-Type", kind);
     }
     let request = request.body(body.map_or(&[][..], |b| b.1)).map_err(|_| "Couldn't build the request.".to_string())?;
-    let request = AGENT.configure_request(request).http_status_as_error(false).allow_non_standard_methods(true).build();
+    let request = AGENT.configure_request(request).max_redirects(if who.is_some() { 0 } else { 10 }).http_status_as_error(false).allow_non_standard_methods(true).build();
     let mut response = AGENT.run(request).map_err(offline)?;
     let status = response.status().as_u16();
     let text = response.body_mut().read_to_string().map_err(offline)?;

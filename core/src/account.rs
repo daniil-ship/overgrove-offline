@@ -266,6 +266,13 @@ pub(crate) fn token(root: &Path, id: &str) -> Result<String, String> {
     Ok(session(root, id)?.token)
 }
 
+/// What Realms wants to know: the session, in the header Minecraft uses for it.
+pub(crate) fn realms_cookie(root: &Path, id: &str, mc: &str) -> Result<String, String> {
+    let token = token(root, id)?;
+    let r = session(root, id)?;
+    Ok(format!("sid=token:{token}:{};user={};version={mc}", r.id, r.name))
+}
+
 enum Failure {
     Offline(String),
     NotOwned(String),

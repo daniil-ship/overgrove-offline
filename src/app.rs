@@ -1,5 +1,5 @@
 //! The pages, and what the buttons do.
-use crate::{gfx::Gfx, modrinth::{Item, Place}, scene::*, tex, ui::*, win};
+use crate::{desktop, gfx::Gfx, life::Fall, modrinth::{Item, Place}, scene::*, tex, ui::*, win};
 use overgrove_core::*;
 use std::{
     collections::HashMap,
@@ -14,12 +14,15 @@ mod island;
 mod jobs;
 mod looks;
 mod manage;
+mod mods;
 mod new;
 mod optimize;
 mod paint;
+pub mod recap;
 mod settings;
 mod welcome;
 use looks::*;
+pub use mods::place_of;
 
 const PLACES: [(&str, &str); 6] = [("forest", "Forest"), ("cherry", "Cherry"), ("snow", "Snow"), ("desert", "Desert"), ("reef", "Ocean"), ("deep", "Deep dark")];
 
@@ -55,6 +58,17 @@ enum Sheet {
     SignInPrompt(String, Option<String>),
     /// A mod was chosen for an instance that cannot run mods yet.
     Loader(crate::modrinth::Kind, String, String),
+    /// Mod setups from before each update.
+    Earlier,
+    /// What the update of `mods.about` changes.
+    Changes,
+    List(Option<usize>),
+    /// Another Minecraft version for the chosen instance.
+    Version(String),
+    /// The search for the mod that breaks the game.
+    Hunt,
+    /// Your time in Minecraft.
+    Recap,
 }
 struct Skin {
     key: String,
@@ -73,6 +87,10 @@ pub struct App {
     pub store: Store,
     pub scene: Scene,
     pub textures: bool,
+    /// More of the game's pictures arrived than were there at the start.
+    pub new_textures: bool,
+    /// Where the picture of the recap should go.
+    pub card_to: Option<PathBuf>,
     pub quit: bool,
     hwnd: HWND,
     tex_dir: PathBuf,
@@ -111,6 +129,7 @@ pub struct App {
     items: Vec<Item>,
     items_of: String,
     manage: manage::Manage,
+    mods: mods::Mods,
     fresh: new::New,
     accounts: Accounts,
     signin: Option<SignIn>,
@@ -134,6 +153,9 @@ pub struct App {
     default_jvm: Field,
     recent_worlds: Vec<(String, u64)>,
     recent_worlds_of: String,
+    realms: Vec<Realm>,
+    /// The account they were asked for, and when.
+    realms_of: Option<(String, Instant)>,
     group_filter: String,
     island_editor: Option<island::IslandEditor>,
     custom_islands: HashMap<String, crate::world::IslandFile>,
@@ -142,6 +164,8 @@ pub struct App {
     last_presence: Option<(String, String)>,
     minimized_for_launch: bool,
     launch_started: u64,
+    /// What the taskbar list shows, and when it was last compared.
+    taskbar: (Vec<(String, desktop::Ask)>, Instant),
     console_lines: Vec<String>,
     console_poll: Instant,
     console_cpu: (u64, Instant, f32),
@@ -204,14 +228,18 @@ impl App {
         default_jvm.set(&store.settings.default_jvm_args);
         let mut a = App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
-            textures: false, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
+            textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
-            manage: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), last_update_check: Instant::now(),
+            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
+            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
         a.refresh_recent_worlds();
+        for i in a.store.instances.iter().filter(|i| i.loader == Loader::Horizon) {
+            // What can't be moved now is tried again next time.
+            let _ = crate::horizon_mods::settle(&place_of(&a.store, i));
+        }
         if a.welcome.is_none() {
             a.fetch_textures();
             if a.store.settings.updates {
@@ -241,6 +269,14 @@ impl App {
     fn fetch_textures(&mut self) {
         if self.tex_dir.join("ready").exists() || self.tex_dir.join("block/dirt.png").exists() {
             self.scenery();
+            // Folders from before 0.1.8 lack the animals and the weather. The rest of the scenery needn't wait for them.
+            if !self.tex_dir.join("environment/snow.png").exists() {
+                let (root, dir) = (self.store.root.clone(), self.tex_dir.clone());
+                self.background(move || {
+                    let done = client_jar(&root, None, &|_| {}).and_then(|j| tex::extract(&j, &dir)).is_ok();
+                    News::Do(Box::new(move |a: &mut App| a.new_textures = done))
+                });
+            }
             return;
         }
         self.fetching = true;
@@ -380,6 +416,87 @@ impl App {
             }
         }
     }
+    /// Every ten minutes at most, and only for someone who is signed in.
+    fn ask_realms(&mut self) {
+        let Some(who) = self.microsoft() else {
+            // Not cleared in tests, where nobody is signed in.
+            if self.realms_of.take().is_some() {
+                self.realms.clear();
+            }
+            return;
+        };
+        if self.realms_of.as_ref().is_some_and(|(of, at)| *of == who && at.elapsed().as_secs() < 600) {
+            return;
+        }
+        if self.realms_of.as_ref().is_some_and(|(of, _)| *of != who) {
+            self.realms.clear();
+        }
+        self.realms_of = Some((who.clone(), Instant::now()));
+        let (root, mc) = (self.store.root.clone(), self.current().map_or(String::new(), |i| i.version.clone()));
+        // Most players have no Realm, so a failure is not worth a message.
+        self.later(move || (realms(&root, &who, &mc), who), |a, (r, who)| {
+            if let Ok(r) = r && a.realms_of.as_ref().is_some_and(|o| o.0 == who) {
+                a.realms = r;
+            }
+        });
+    }
+    fn join_realm(&mut self, r: &Realm) {
+        let fits = |i: &&Instance| i.loader != Loader::Horizon && (r.version.is_empty() || i.version == r.version);
+        let with = self.current().filter(fits).or(self.store.instances.iter().filter(fits).max_by_key(|i| i.last_played)).map(|i| i.id.clone());
+        match with {
+            Some(id) => self.start(&id, Some(format!("realm:{}", r.id))),
+            None => self.say(format!("{} runs Minecraft {}. Make an instance with that version to join it.", r.name, r.version)),
+        }
+    }
+    pub fn text_size(&self) -> f32 {
+        match self.store.settings.text_size.as_str() {
+            "tiny" => 0.8,
+            "small" => 0.9,
+            "large" => 1.15,
+            "huge" => 1.35,
+            _ => 1.0,
+        }
+    }
+    pub fn waits_in_tray(&self) -> bool {
+        self.store.settings.after_launch == "tray" && (self.launch.is_some() || !self.background_runs.is_empty())
+    }
+    /// A shortcut or the taskbar list. It may be old, or come from another program, so it only starts what is here.
+    pub fn asked(&mut self, a: desktop::Ask) {
+        if self.welcome.is_some() {
+            return;
+        }
+        let known = self.store.instances.iter().any(|i| i.id == a.id);
+        let join = match a.join.as_deref() {
+            Some(j) => match j.strip_prefix("world:") {
+                Some(w) => !w.contains(['/', '\\', ':']) && w != ".." && self.store.game_dir(&a.id).join("saves").join(w).join("level.dat").is_file(),
+                None => self.store.settings.servers.iter().any(|s| s.address == j),
+            },
+            None => true,
+        };
+        if known && join {
+            self.start(&a.id, a.join);
+        } else {
+            self.say("That shortcut leads to something that isn't here any more.");
+        }
+    }
+    fn fill_taskbar(&mut self) {
+        if self.taskbar.1.elapsed().as_secs() < 3 || self.welcome.is_some() || std::env::var_os("OVERGROVE_SCRIPT").is_some() || std::env::var_os("OVERGROVE_HOME").is_some() {
+            return;
+        }
+        self.taskbar.1 = Instant::now();
+        let mut played: Vec<&Instance> = self.store.instances.iter().filter(|i| i.last_played > 0).collect();
+        played.sort_by_key(|i| std::cmp::Reverse(i.last_played));
+        let mut all: Vec<(String, desktop::Ask)> = played.iter().take(4).map(|i| (format!("Play {}", i.name), desktop::Ask { id: i.id.clone(), join: None })).collect();
+        let of = &self.recent_worlds_of;
+        all.extend(self.recent_worlds.iter().map(|w| (format!("Play world {}", w.0), desktop::Ask { id: of.clone(), join: Some(format!("world:{}", w.0)) })));
+        let at = |s: &Server| if self.store.instances.iter().any(|i| i.id == s.instance) { s.instance.clone() } else { self.store.settings.selected.clone() };
+        all.extend(self.store.settings.servers.iter().take(3).map(|s| (format!("Join {}", s.name), desktop::Ask { id: at(s), join: Some(s.address.clone()) })));
+        if all != self.taskbar.0 {
+            // A list Windows refuses is not worth a message.
+            let _ = desktop::taskbar(&all);
+            self.taskbar.0 = all;
+        }
+    }
     /// The game has the screen, so there is nothing to draw.
     pub fn resting(&self) -> bool {
         self.launch.as_ref().is_some_and(|l| l.status().phase == Phase::Playing) && (self.scene.act == Act::Inside && self.scene.act_seconds() > 1.2 || !self.scene.motion)
@@ -509,11 +626,15 @@ impl App {
                     if !self.recorded {
                         self.recorded = true;
                         self.record(|i| i.last_played = now());
-                        if self.store.settings.after_launch == "minimize" && !self.minimized_for_launch {
-                            self.minimized_for_launch = true;
-                            unsafe {
-                                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(self.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE);
+                        match self.store.settings.after_launch.as_str() {
+                            "minimize" if !self.minimized_for_launch => {
+                                self.minimized_for_launch = true;
+                                unsafe {
+                                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(self.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE);
+                                }
                             }
+                            "tray" => desktop::hide(self.hwnd),
+                            _ => {}
                         }
                     }
                     self.scene.progress = 1.0;
@@ -537,19 +658,19 @@ impl App {
                     if self.since.is_some() || crashed {
                         let started = self.launch_started;
                         self.record(|i| {
-                            i.total_seconds += played_secs;
-                            i.sessions.insert(0, overgrove_core::SessionRecord { started, seconds: played_secs, crashed, summary });
-                            i.sessions.truncate(20);
+                            i.played(SessionRecord { started, seconds: played_secs, crashed, summary }, win::offset());
                         });
                     }
                     self.launch = None;
                     self.minimized_for_launch = false;
                     self.refresh_recent_worlds();
                     self.scene.act(Act::Idle);
+                    self.ask_how_it_went(&self.store.settings.selected.clone());
                 }
             }
         } else if self.pinged.is_none_or(|t| t.elapsed().as_secs() > 60) {
             self.pinged = Some(Instant::now());
+            self.ask_realms();
             for a in self.store.settings.servers.iter().map(|s| s.address.clone()).collect::<Vec<_>>() {
                 self.background(move || {
                     let p = ping(&a);
@@ -578,9 +699,7 @@ impl App {
                     };
                     if run.since.is_some() || crashed {
                         if let Some(inst) = self.store.instances.iter_mut().find(|x| x.id == run.id) {
-                            inst.total_seconds += played_secs;
-                            inst.sessions.insert(0, overgrove_core::SessionRecord { started: run.started, seconds: played_secs, crashed, summary });
-                            inst.sessions.truncate(20);
+                            inst.played(SessionRecord { started: run.started, seconds: played_secs, crashed, summary }, win::offset());
                             let saved = inst.clone();
                             if let Err(e) = self.store.save_instance(&saved) {
                                 self.say(e);
@@ -588,10 +707,15 @@ impl App {
                         }
                     }
                     self.refresh_recent_worlds();
+                    self.ask_how_it_went(&run.id);
                 }
             }
         }
         self.background_runs = active_runs;
+        if desktop::away() && self.launch.is_none() && self.background_runs.is_empty() {
+            desktop::show(self.hwnd);
+        }
+        self.fill_taskbar();
         let (biome_key, biome_style, spawn) = match self.current() {
             Some(i) => {
                 let (k, st) = self.custom_biome_key(&i.id, &i.biome);
@@ -604,6 +728,14 @@ impl App {
         self.scene.set_biome(&biome_key);
         self.scene.set_spawn(spawn);
         self.scene.motion = self.store.settings.motion;
+        self.scene.animals = self.store.settings.animals;
+        self.scene.weather = match std::env::var("OVERGROVE_WEATHER").as_deref() {
+            Ok("rain") => Some(Fall::Rain),
+            Ok("snow") => Some(Fall::Snow),
+            Ok("petals") => Some(Fall::Petals),
+            Ok(_) => None,
+            Err(_) => crate::life::weather(&self.scene.biome_style, win::date()).filter(|_| self.store.settings.weather),
+        };
         let worn = self.skin();
         self.scene.slim = match &self.editor {
             Some(e) if worn == paint::CANVAS => e.slim,
@@ -660,7 +792,7 @@ impl App {
         });
     }
     fn place(&self, i: &Instance) -> Place {
-        Place { game: self.store.game_dir(&i.id), list: self.store.root.join("instances").join(&i.id).join("content.json"), lock: crate::modrinth::Lock::of(i) }
+        place_of(&self.store, i)
     }
     fn reload_items(&mut self) {
         let Some(i) = self.current().cloned() else {
@@ -671,7 +803,9 @@ impl App {
         self.items = self.place(&i).items();
         if self.items_of == i.id {
             for n in self.items.iter_mut() {
-                n.newer = known.iter().find(|k| k.file == n.file).and_then(|k| k.newer.clone());
+                if let Some(k) = known.iter().find(|k| k.file == n.file) {
+                    (n.newer, n.withdrawn) = (k.newer.clone(), k.withdrawn.clone());
+                }
             }
         }
         self.items_of = i.id;
@@ -740,6 +874,7 @@ impl App {
             }
             _ => {}
         }
+        self.open_mods(&s);
         self.sheet_shown = Some(s.clone());
         self.sheet = Some(s);
         self.sheet_fresh = true;
@@ -799,7 +934,7 @@ impl App {
             self.island_editor_ui(u, g);
             self.jobs_card(u);
             self.note(u);
-            self.sheet(u);
+            self.sheet(u, g);
             self.menu(u);
             return;
         }
@@ -837,7 +972,7 @@ impl App {
         }
         self.jobs_card(u);
         self.note(u);
-        self.sheet(u);
+        self.sheet(u, g);
         self.menu(u);
         // Drag anywhere on the scene to turn the player.
         if self.scene.page == Page::Skins && idle && !modal {
@@ -1001,9 +1136,16 @@ impl App {
             y += 64.0;
         }
         if let Some(inst) = &it {
-            let show_worlds = self.store.settings.show_recent_worlds && !self.recent_worlds.is_empty();
-            let worlds_take = if h < 720.0 { 2 } else { 3 };
-            let worlds: Vec<(String, u64)> = if show_worlds { self.recent_worlds.iter().take(worlds_take).cloned().collect() } else { vec![] };
+            // Realms and worlds share a panel. With both, each keeps at least one place.
+            let room = if h < 720.0 { 2 } else { 3 };
+            let recent: &[(String, u64)] = if self.store.settings.show_recent_worlds { &self.recent_worlds } else { &[] };
+            let live: Vec<Realm> = self.realms.iter().filter(|r| !r.expired).take(room - recent.len().min(1)).cloned().collect();
+            let worlds: Vec<(String, String, Option<Realm>)> = live
+                .into_iter()
+                .map(|r| (r.name.clone(), if r.open { if r.version.is_empty() { format!("{}'s Realm", r.owner) } else { format!("{}'s Realm, {}", r.owner, r.version) } } else { "Realm, closed by its owner".into() }, Some(r)))
+                .chain(recent.iter().map(|w| (w.0.clone(), ago(w.1), None)))
+                .take(room)
+                .collect();
             let rows = servers.len().max(1) as f32;
             let row_h = if servers.is_empty() { 54.0 } else { 64.0 };
             let ph = rows * row_h + 16.0;
@@ -1081,13 +1223,16 @@ impl App {
                     r(48.0, y, panel_w, wh)
                 };
                 u.panel(wp, 22.0);
-                for (n, (wname, wsecs)) in worlds.iter().enumerate() {
+                for (n, (wname, more, realm)) in worlds.iter().enumerate() {
                     let b = r(wp.x + 8.0, wp.y + 8.0 + n as f32 * 54.0, wp.w - 16.0, 54.0);
                     u.text(wname, b.x + 14.0, b.y + 9.0, b.w - 92.0, 15.0, true, t.ink);
-                    u.text(&ago(*wsecs), b.x + 14.0, b.y + 29.0, b.w - 92.0, 13.0, false, t.soft);
+                    u.text(more, b.x + 14.0, b.y + 29.0, b.w - 92.0, 13.0, false, t.soft);
                     let wk = format!("home world {n}");
-                    if u.button(&wk, r(b.x + b.w - 71.0, b.y + 7.0, 64.0, 40.0), Kind::Quiet, None, "Play", "", self.textures) {
-                        self.start(&inst.id.clone(), Some(format!("world:{wname}")));
+                    if u.button(&wk, r(b.x + b.w - 71.0, b.y + 7.0, 64.0, 40.0), Kind::Quiet, None, if realm.is_some() { "Join" } else { "Play" }, "", self.textures && realm.as_ref().is_none_or(|r| r.open)) {
+                        match realm {
+                            Some(r) => self.join_realm(r),
+                            None => self.start(&inst.id.clone(), Some(format!("world:{wname}"))),
+                        }
                     }
                 }
             }
@@ -1113,6 +1258,13 @@ impl App {
                 u.panel(b, 18.0);
                 if u.button("more server", b.grow(-5.0), Kind::Ghost, Some("plus"), "", "Add a server", true) {
                     self.open(Sheet::Server(None));
+                }
+            }
+            if self.store.instances.iter().any(|i| i.total_seconds >= 60) {
+                let b = r(if servers.is_empty() { 130.0 } else { 202.0 } + bw, y, 64.0, 64.0);
+                u.panel(b, 18.0);
+                if u.button("recap", b.grow(-5.0), Kind::Ghost, Some("chart"), "", "Your time in Minecraft", true) {
+                    self.open(Sheet::Recap);
                 }
             }
         }
@@ -1391,7 +1543,7 @@ impl App {
         }
     }
 
-    fn sheet(&mut self, u: &mut Ui) {
+    fn sheet(&mut self, u: &mut Ui, g: &Gfx) {
         let on = self.sheet.is_some();
         let fresh = std::mem::replace(&mut self.sheet_fresh, false);
         let a = u.ease(id("sheet"), on as i32 as f32).clamp(0.0, 1.0);
@@ -1404,8 +1556,8 @@ impl App {
         (u.alpha, u.live) = (a, on && self.menu.is_none());
         u.fill(r(0.0, 0.0, w, h), 0.0, [0.03, 0.05, 0.08, 0.38]);
         u.over = true;
-        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Console(..) | Sheet::Import => (h - 60.0).min(560.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
-        let pw = match s { Sheet::Console(..) => 640.0, Sheet::New | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report => 540.0, _ => 480.0f32 }.min(w - 40.0);
+        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Console(..) | Sheet::Import | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) => (h - 60.0).min(560.0), Sheet::Hunt => 380.0, Sheet::Recap => (h - 60.0).min(72.0 + recap::CARD[1] + 92.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
+        let pw = match s { Sheet::Console(..) => 640.0, Sheet::New | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) | Sheet::Hunt | Sheet::Recap => 540.0, _ => 480.0f32 }.min(w - 40.0);
         let p = r((w - pw) / 2.0, (h - ph) / 2.0 + 12.0 * (1.0 - a), pw, ph);
         u.panel(p, 28.0);
         let (x, iw) = (p.x + 24.0, pw - 48.0);
@@ -1423,6 +1575,13 @@ impl App {
             Sheet::Remove(_) => "Delete this instance?",
             Sheet::SignInPrompt(..) => "Sign in to play Minecraft",
             Sheet::Loader(..) => "Add a mod loader?",
+            Sheet::Earlier => "Earlier mod setups",
+            Sheet::Changes => "What's new",
+            Sheet::List(None) => "New list",
+            Sheet::List(Some(_)) => "Change this list",
+            Sheet::Version(_) => "Change Minecraft version",
+            Sheet::Hunt => "Find the broken mod",
+            Sheet::Recap => "Your time in Minecraft",
         };
         u.text(title, x, p.y + 24.0, iw - 50.0, 24.0, true, t.ink);
         if u.button("close sheet", r(p.x + pw - 62.0, p.y + 18.0, 42.0, 42.0), Kind::Ghost, Some("close"), "", "Close", true) {
@@ -1501,6 +1660,12 @@ impl App {
             Sheet::Optimize => self.optimize_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Report => self.report_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Import => self.import_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::Earlier => self.earlier_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::Changes => self.changes_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::List(at) => self.list_sheet(u, x, p.y + 72.0, iw, foot, at),
+            Sheet::Version(to) => self.version_sheet(u, x, p.y + 72.0, iw, foot, &to),
+            Sheet::Hunt => self.hunt_sheet(u, x, p.y + 72.0, iw, foot),
+            Sheet::Recap => self.recap_sheet(u, g, x, p.y + 72.0, iw, foot),
             Sheet::Player => {
                 let enter = u.field("player", r(x, p.y + 76.0, iw, 46.0), &mut self.name, "Minecraft name or skin URL", None);
                 let ok = self.name.text.trim().len() >= 2;
@@ -1716,6 +1881,20 @@ impl App {
             "bring" => self.bring(b.into()),
             "pick" => self.select(b),
             "menu" => self.menu = Some(Menu { key: 1, from: r(500.0, 200.0, 240.0, 42.0), items: (1..40).map(|n| format!("Item {n}")).collect(), at: 4, fresh: true }),
+            "text" => self.store.settings.text_size = b.into(),
+            "asked" => {
+                let (id, join) = b.split_once(' ').map_or((b, None), |(i, j)| (i, Some(j.to_string())));
+                self.asked(desktop::Ask { id: id.into(), join });
+            }
+            "tray" => if b == "show" { desktop::show(self.hwnd) } else { desktop::hide(self.hwnd) },
+            "realms" => self.realms = vec![Realm { id: 1, name: "Our Realm".into(), owner: "alex".into(), open: true, expired: false, version: "26.4.1".into() }],
+            "earlier" => self.open(Sheet::Earlier),
+            "hunt" => self.open(Sheet::Hunt),
+            "recap" => self.open(Sheet::Recap),
+            "card" => self.card_to = Some(b.into()),
+            "mcto" => self.open(Sheet::Version(b.into())),
+            "list" => self.open(Sheet::List(b.parse().ok())),
+            "changes" => if let Some(i) = self.items.iter().find(|i| i.newer.is_some()).cloned() { self.show_changes(&i) },
             "settings" => self.open(Sheet::Settings),
             "accounts" => self.open(Sheet::Accounts),
             "server" => self.open(Sheet::Server(None)),

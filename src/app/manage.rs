@@ -45,6 +45,12 @@ pub struct Manage {
     loaders: HashMap<(String, Loader), Result<Vec<LoaderVersion>, String>>,
     asked: Option<(String, Loader)>,
 }
+impl Manage {
+    /// After the mods changed as a whole, what was found out about them no longer holds.
+    pub fn forget_checks(&mut self) {
+        (self.checked, self.issues) = (None, None);
+    }
+}
 pub fn when(t: SystemTime) -> String {
     let [y, m, d, h, n] = win::local(t);
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -167,7 +173,13 @@ impl App {
         self.reload_items();
         let game = self.store.game_dir(&i.id);
         match t {
-            Tab::Content => {}
+            Tab::Content => {
+                self.mods.hunt = self.place(&i).hunt();
+                // Horizon's library takes mods back, so its instances are looked at without being asked, once each time Overgrove runs.
+                if i.loader == Loader::Horizon && self.mods.looked.insert(i.id.clone()) {
+                    self.check_updates();
+                }
+            }
             Tab::Worlds => self.read_worlds(),
             Tab::Pictures => {
                 let game_shots = game.clone();
@@ -264,6 +276,9 @@ impl App {
                     Ok(items) if a.items_of == of => {
                         let n = items.iter().filter(|i| i.newer.is_some()).count();
                         a.manage.checked = Some(if n == 0 { "Everything is up to date".into() } else { format!("{} to update", count(n as u64, "thing")) });
+                        if let Some(i) = items.iter().find(|i| !i.withdrawn.is_empty()) {
+                            a.say(format!("Horizon's library withdrew {}, so it is switched off. {}", i.title, i.withdrawn));
+                        }
                         a.items = items;
                     }
                     Ok(_) => {}
@@ -286,8 +301,13 @@ impl App {
             );
         }
     }
-    fn update(&mut self, which: Vec<Item>) {
+    pub(super) fn update(&mut self, which: Vec<Item>) {
         let Some(i) = self.current().cloned() else { return };
+        let why = if let [one] = &which[..] { format!("Before updating {}", one.title) } else { format!("Before updating {} things", which.len()) };
+        if let Err(e) = self.place(&i).keep(&i, &why) {
+            self.say(e);
+            return;
+        }
         let is_horizon = i.loader == Loader::Horizon;
         for n in which {
             let Some(v) = n.newer.clone() else { continue };
@@ -300,7 +320,7 @@ impl App {
                 &format!("Updating {}", n.title),
                 move |tick| {
                     if is_horizon {
-                        crate::horizon_mods::install(&place, &crate::horizon_mods::fetch_index()?, &item.project, tick).map(|()| vec![item.title.clone()])
+                        crate::horizon_mods::install(&place, &crate::horizon_mods::fetch_index(place.root())?, &item.project, tick).map(|()| vec![item.title.clone()])
                     } else {
                         place.install(kind, &project, Some(*v), world.as_deref(), tick)
                     }
@@ -365,6 +385,10 @@ impl App {
         x -= ow + 6.0;
         if u.button("optimize", r(x, v.y, ow, 42.0), Kind::Quiet, Some("bolt"), "Optimize", "", true) {
             self.open(Sheet::Optimize);
+        }
+        x -= 48.0;
+        if u.button("earlier setups", r(x, v.y, 42.0, 42.0), Kind::Quiet, Some("undo"), "", "Earlier mod setups", true) {
+            self.open(Sheet::Earlier);
         }
         let new: Vec<Item> = self.items.iter().filter(|i| i.newer.is_some()).cloned().collect();
         let (label, on) = if self.manage.checking { ("Checking".to_string(), false) } else if new.is_empty() { ("Check updates".into(), !self.items.is_empty()) } else { (format!("Update all ({})", new.len()), true) };
@@ -440,8 +464,26 @@ impl App {
                     self.manage.adding_profile = true;
                     self.manage.profile_name.set("");
                 }
+                // The first list has no row of its own yet.
+                let lw = u.button_width("New list", true, false);
+                if i.lists.is_empty() && u.button("first list", r(px + pw + 6.0, top_y, lw, 32.0), Kind::Quiet, Some("plus"), "New list", "Things you switch on and off together", true) {
+                    self.open(Sheet::List(None));
+                }
             }
             top_y += 40.0;
+        }
+        if !self.items.is_empty() && !i.lists.is_empty() {
+            top_y += self.lists_row(u, v.x + 8.0, top_y, v.w - 16.0, i);
+        }
+        // A search leaves mods off, so it stays in sight until it ends.
+        if self.mods.hunt.is_some() {
+            u.fill(r(v.x + 8.0, top_y, v.w - 16.0, 50.0), 15.0, t.sunk);
+            let bw = u.button_width("Continue", false, false);
+            u.text("Looking for the broken mod, so some are off.", v.x + 22.0, top_y + 16.0, v.w - bw - 60.0, 14.0, true, t.ink);
+            if u.button("continue hunt", r(v.x + v.w - 16.0 - bw, top_y + 8.0, bw, 34.0), Kind::Primary, None, "Continue", "", true) {
+                self.open(Sheet::Hunt);
+            }
+            top_y += 58.0;
         }
         // Mod Conflict & Missing Dependency Banner
         if let Some(issues) = self.manage.issues.clone().filter(|list| !list.is_empty()) {
@@ -491,6 +533,7 @@ impl App {
             return;
         }
         const ROW: f32 = 62.0;
+        let horizon = i.loader == Loader::Horizon;
         // Headings take a row of their own.
         let mut rows: Vec<Option<Item>> = vec![];
         let mut heads = vec![];
@@ -516,10 +559,10 @@ impl App {
                 u.alpha *= 0.55;
             }
             self.picture(u, i.icon.as_deref().unwrap_or(""), 96, r(b.x + 12.0, b.y + 9.0, 44.0, 44.0), 11.0);
-            let tw = b.w - 250.0;
+            let tw = b.w - if i.newer.is_some() { 296.0 } else { 250.0 };
             u.text(&i.title, b.x + 70.0, b.y + 12.0, tw, 15.0, true, t.ink);
-            let line = match (&i.newer, i.number.is_empty()) { (Some(v), _) => format!("{} can become {}", i.number, v.version_number), (_, true) => "Added by hand".into(), _ => i.number.clone() };
-            u.text(&line, b.x + 70.0, b.y + 34.0, tw, 13.0, false, if i.newer.is_some() { t.leaf } else { t.soft });
+            let line = if !i.withdrawn.is_empty() { format!("{} {}", if i.off { "Switched off." } else { "Withdrawn." }, i.withdrawn) } else { match (&i.newer, i.number.is_empty()) { (Some(v), _) => format!("{} can become {}", i.number, v.version_number), (_, true) => "Added by hand".into(), _ => i.number.clone() } };
+            u.text(&line, b.x + 70.0, b.y + 34.0, tw, 13.0, false, if !i.withdrawn.is_empty() { t.bad } else if i.newer.is_some() { t.leaf } else { t.soft });
             u.alpha = outer;
             let mut x = b.x + b.w - 50.0;
             if u.button(&format!("bin {}", i.file), r(x, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", &format!("Remove {}", i.title), true) {
@@ -534,6 +577,9 @@ impl App {
                 if u.button(&format!("new {}", i.file), r(x, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("sync"), "", &format!("Update {}", i.title), !self.busy(&i.project)) {
                     self.update(vec![i.clone()]);
                 }
+            }
+            if i.newer.is_some() && !horizon && u.button(&format!("news {}", i.file), r(b.x + b.w - 212.0, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("news"), "", &format!("What's new in {}", i.title), true) {
+                self.show_changes(i);
             }
             if u.switch(&format!("on {}", i.file), r(b.x + b.w - 170.0 + if i.newer.is_some() { 0.0 } else { 46.0 }, b.y + 9.0, 70.0, 44.0), "", "", !i.off) {
                 let of = self.current().cloned();
@@ -719,6 +765,13 @@ impl App {
             }
             x -= 6.0;
         }
+        if i.loader != Loader::Vanilla {
+            let (w, bw) = (x - v.x - 6.0, u.button_width("Find the broken mod", true, false));
+            let (words, bw) = if bw > w { ("", 42.0) } else { ("Find the broken mod", bw) };
+            if u.button("find broken", r(v.x + 4.0, v.y, bw, 42.0), Kind::Quiet, Some("search"), words, "For a game that keeps crashing", true) {
+                self.open(Sheet::Hunt);
+            }
+        }
         let mut top = v.y + 54.0;
         let crashes = self.manage.crashes.clone().unwrap_or_default();
         let crash_sessions = i.sessions.iter().filter(|s| s.crashed).count();
@@ -831,8 +884,7 @@ impl App {
         let at = all.iter().position(|v| *v == i.version).unwrap_or(0);
         if let Some(n) = self.dropdown(u, "option version", r(x, y + 22.0, half, 44.0), "Minecraft version", &all, at) {
             if all[n] != i.version {
-                (new.version, new.loader_version) = (all[n].clone(), None);
-                self.say("Version changed. Worlds opened in a newer version may not open in an older one, so back them up first. Mods may need updating.");
+                self.open(Sheet::Version(all[n].clone()));
             }
         }
         let names: Vec<String> = Loader::ALL.iter().map(|l| if *l == Loader::Vanilla { "None".into() } else { l.label().to_string() }).collect();
@@ -980,7 +1032,7 @@ impl App {
         y += 90.0;
 
         let mut bx = x;
-        for (key, label, icon) in [("option copy", "Duplicate", "copy"), ("option share", "Export .mrpack", "import"), ("option move", "Export .zip bundle", "folder"), ("option repair", "Repair", "sync"), ("option delete", "Delete", "trash")] {
+        for (key, label, icon) in [("option copy", "Duplicate", "copy"), ("option desk", "Desktop shortcut", "play"), ("option code", "Copy share code", "copy"), ("option share", "Export .mrpack", "import"), ("option move", "Export .zip bundle", "folder"), ("option repair", "Repair", "sync"), ("option delete", "Delete", "trash")] {
             let bw = u.button_width(label, true, false);
             if bx + bw > x + iw {
                 bx = x;
@@ -999,6 +1051,11 @@ impl App {
                             Ok(n)
                         }, |a, i| a.welcome_in(i));
                     }
+                    "option desk" => {
+                        let r = crate::desktop::on_desktop(&i.name, &crate::desktop::Ask { id: i.id.clone(), join: None });
+                        self.say(r.map_or_else(|e| e, |()| format!("{} is on your desktop. It goes straight into the game.", i.name)));
+                    }
+                    "option code" => self.share_code(i),
                     "option share" | "option move" => {
                         let (ext, what, filter) = if key == "option share" { ("mrpack", Export::Modrinth, "Modrinth modpack (*.mrpack)|*.mrpack") } else { ("zip", Export::Everything, "Overgrove instance (*.zip)|*.zip") };
                         if let Some(to) = win::save_as(self.hwnd, label, filter, &format!("{}.{ext}", i.name)) {

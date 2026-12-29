@@ -1,5 +1,5 @@
 //! Draws the scene straight through Direct3D 11.
-use crate::{math::*, scene::*, tex, tex::Image, world::*};
+use crate::{life, life::{Fall, Herd}, math::*, scene::*, tex, tex::Image, world::*};
 use std::{collections::HashMap, path::Path};
 use windows::{
     Win32::{
@@ -41,6 +41,7 @@ struct Isle {
     water: Option<Buf>,
     falls: Option<Buf>,
     patch: Option<Buf>,
+    herd: Herd,
 }
 struct Targets {
     colour: ID3D11Texture2D,
@@ -106,6 +107,10 @@ pub struct Gfx {
     block: Buf,
     card: Buf,
     clouds: Option<Buf>,
+    /// Each kind of animal's parts, and whether a part wears its second picture.
+    beasts: HashMap<&'static str, Vec<Option<(Buf, bool)>>>,
+    curtain: Option<Buf>,
+    clock: f32,
     dir: std::path::PathBuf,
 }
 
@@ -219,7 +224,7 @@ impl Gfx {
                 cape: made(upload(&dev, &Mesh::cape())?)?,
                 block: made(upload(&dev, &Mesh::block(obsidian))?)?,
                 card: made(upload(&dev, &Mesh::card([0, 0, 1, 1]))?)?,
-                clouds: None, dir: dir.into(), dev, ctx, swap,
+                clouds: None, beasts: HashMap::new(), curtain: None, clock: 0.0, dir: dir.into(), dev, ctx, swap,
             })
         }
     }
@@ -229,6 +234,7 @@ impl Gfx {
         self.uploaded = 0;
         self.isles.clear();
         self.textures.clear();
+        self.beasts.clear();
         self.clouds = None;
     }
     pub fn forget(&mut self, texture: &str) {
@@ -296,14 +302,14 @@ impl Gfx {
     fn isle(&mut self, biome: &str) -> Result<()> {
         if !self.isles.contains_key(biome) {
             let i = island(biome, &mut self.tiles);
-            self.isles.insert(biome.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)? });
+            self.isles.insert(biome.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)?, herd: Herd::new(biome, i.ground, None) });
         }
         self.upload_tiles();
         Ok(())
     }
     pub fn set_custom_island(&mut self, key: &str, biome: &str, edits: &[IslandEdit], replace: bool, spawn: Option<[i32; 3]>) -> Result<()> {
         let i = island_with_edits(biome, edits, replace, spawn, &mut self.tiles);
-        self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)? });
+        self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, patch: upload(&self.dev, &i.patch)?, herd: Herd::new(biome, i.ground, spawn) });
         self.upload_tiles();
         Ok(())
     }
@@ -356,6 +362,30 @@ impl Gfx {
         }
     }
 
+    fn draw_land(&self, s: &Scene, rings: &[(&str, [f32; 4])], plain: &Obj) {
+        if s.patch() {
+            if let Some(p) = &self.isles[&s.biome].patch {
+                self.draw(p, plain);
+            }
+        }
+        for (b, ring) in rings {
+            if let Some(l) = &self.isles[*b].land {
+                self.draw(l, &Obj { ring: *ring, ..*plain });
+            }
+        }
+    }
+    /// The meshes and pictures of this island's animals. Without the game's files there are none.
+    fn stable(&mut self, biome: &str) {
+        for a in life::animals(biome) {
+            if !self.beasts.contains_key(a.skin) {
+                let there = std::iter::once(a.skin).chain(a.wool).all(|t| self.image(t).is_some());
+                let parts = a.meshes().iter().map(|(m, over)| upload(&self.dev, m).ok().flatten().filter(|_| there).map(|b| (b, *over))).collect();
+                self.beasts.insert(a.skin, parts);
+                std::iter::once(a.skin).chain(a.wool).for_each(|t| { self.texture(t); });
+            }
+        }
+    }
+
     pub fn render(&mut self, s: &Scene, skin: &str, cape: Option<&str>, size: (u32, u32), to: &ID3D11Texture2D) -> Result<()> {
         self.fit(size)?;
         self.isle(&s.biome)?;
@@ -366,6 +396,15 @@ impl Gfx {
             let map = self.image("environment/clouds");
             self.clouds = upload(&self.dev, &Mesh::clouds(|x, z| map.as_ref().is_some_and(|m| m.px[((z as u32 % m.h * m.w + x as u32 % m.w) * 4 + 3) as usize] > 10)))?;
         }
+        self.stable(&s.biome_style);
+        if let Some(o) = &s.old {
+            self.stable(o);
+        }
+        let wet = s.falling.1 > 0.0;
+        if wet && self.curtain.is_none() {
+            self.curtain = upload(&self.dev, &life::curtain())?;
+        }
+        let drops = if !wet { vec![] } else { match s.falling.0 { Fall::Rain => &["environment/rain"][..], Fall::Snow => &["environment/snow"], Fall::Petals => &life::PETALS }.iter().map(|t| self.texture(t)).collect() };
         let skin = self.texture(skin);
         let cape_srv = cape.filter(|c| self.drawn.contains_key(*c)).map(|c| self.texture(c));
         let [still, flow, portal, flint] = ["block/water_still", "block/water_flow", "block/nether_portal", "item/flint_and_steel"].map(|n| self.texture(n));
@@ -387,6 +426,9 @@ impl Gfx {
         }
         let sun_vp = sun_view * ortho(half, 1.0, 120.0);
         let four = |c: V3, a: f32| [c[0], c[1], c[2], a];
+        // Rain takes some of the sun and greys the sky.
+        let gloom = if s.falling.0 == Fall::Rain { s.falling.1 * 0.5 } else { 0.0 };
+        let dull = |c: V3| mix(c, [(c[0] + c[1] + c[2]) / 3.0 * 0.86; 3], gloom);
         let deep = s.biome_style == "deep";
         let (la, lb) = if deep { ([-6.5, 3.0, 2.5], [7.5, 3.0, 1.5]) } else { ([-4.5, 1.9, 1.5], [4.5, 2.1, -3.5]) };
         let glow = if deep { [0.12, 0.76, 0.80] } else { [1.0, 0.46, 0.13] };
@@ -396,13 +438,13 @@ impl Gfx {
             sun_vp, cam_rot,
             cam: four(s.eye, s.clock),
             sun_dir: four(sun_dir, s.painted),
-            sun: four(mix([0.42, 0.52, 0.86], mix([1.0, 0.96, 0.88], [1.0, 0.68, 0.42], dusk), day).map(|c| c * (0.5 + day * 0.72)), 0.0),
+            sun: four(mix([0.42, 0.52, 0.86], mix([1.0, 0.96, 0.88], [1.0, 0.68, 0.42], dusk), day).map(|c| c * (0.5 + day * 0.72) * (1.0 - gloom * 0.7)), 0.0),
             ambient: four(mix([0.21, 0.25, 0.42], [0.45, 0.49, 0.57], day), 0.0),
             shade: four(if s.wardrobe() { [0.5, 0.5, 0.6] } else { mix([0.16, 0.18, 0.34], [0.34, 0.33, 0.44], day) }, 0.0),
             lamp_at: [four(la, 0.0), four(lb, 0.0), [1.0, 1.6, -2.6, 0.0]],
             lamp: [lamp(la[0]), lamp(lb[0]), four([0.42, 0.1, 1.0].map(|c| c * s.lit * 1.7), 0.0)],
-            high: four(mix([0.03, 0.045, 0.13], [0.46, 0.67, 0.98], day), 1.0),
-            low: four(mix([0.11, 0.14, 0.30], [0.80, 0.89, 0.99], day), 1.0),
+            high: four(dull(mix([0.03, 0.045, 0.13], [0.46, 0.67, 0.98], day)), 1.0),
+            low: four(dull(mix([0.11, 0.14, 0.30], [0.80, 0.89, 0.99], day)), 1.0),
             warm: [1.0, 0.66, 0.47, dusk * 0.85],
             lens: [HALF_TAN * aspect, HALF_TAN, (1.0 - day * 1.6).max(0.0), 1.0 / SHADOW as f32],
         };
@@ -416,6 +458,16 @@ impl Gfx {
         let rings: Vec<(&str, [f32; 4])> = std::iter::once((s.biome.as_str(), [s.now_ring[0], s.now_ring[1], 1.0, 0.0])).chain(s.old.as_deref().map(|o| (o, [s.old_ring[0], s.old_ring[1], 1.0, 0.0]))).collect();
         let limbs = if s.slim { 12 } else { 0 };
         let blocks: Vec<M4> = s.portal_blocks().collect();
+        let mut beasts = vec![];
+        if s.animals && !s.wardrobe() && !s.island_edit && s.act != Act::Inside {
+            for (b, ring) in &rings {
+                if let Some(i) = self.isles.get_mut(*b) {
+                    i.herd.step(s.clock - self.clock);
+                    beasts.extend(i.herd.parts(*ring));
+                }
+            }
+        }
+        self.clock = s.clock;
 
         unsafe {
             let c = &self.ctx;
@@ -438,14 +490,13 @@ impl Gfx {
             c.VSSetShader(self.vs[1].as_ref(), None);
             self.state(&self.write, None);
             self.with(Ps::Shadow);
-            if !s.wardrobe() {
-                for (b, ring) in &rings {
-                    if let Some(l) = &self.isles[*b].land {
-                        self.draw(l, &Obj { ring: *ring, ..plain });
-                    }
+            self.draw_land(s, &rings, &plain);
+            c.PSSetShader(None::<&ID3D11PixelShader>, None);
+            for (kind, n, world) in &beasts {
+                if let Some((b, _)) = &self.beasts[kind.skin][*n] {
+                    self.draw(b, &Obj { world: *world, ..plain });
                 }
             }
-            c.PSSetShader(None::<&ID3D11PixelShader>, None);
             for m in &blocks {
                 self.draw(&self.block, &Obj { world: *m, ..plain });
             }
@@ -474,24 +525,21 @@ impl Gfx {
             self.with(Ps::Card);
             self.bind(1, celestial);
             let at = [s.eye[0] + if night { 215.0 } else { 150.0 }, s.eye[1] - if night { 83.0 } else { 70.0 }, s.eye[2] - 890.0];
-            self.draw(&self.card, &Obj { world: scale(170.0, 170.0, 1.0) * cam_rot * shift(at), uv: [1.0, 1.0, 0.0, 0.0], ..plain });
+            self.draw(&self.card, &Obj { world: scale(170.0, 170.0, 1.0) * cam_rot * shift(at), tint: four([1.0 - gloom * 1.8; 3], 1.0), uv: [1.0, 1.0, 0.0, 0.0], ..plain });
 
             /* land, player, portal frame */
-            if !s.wardrobe() {
-                self.state(&self.write, Some(0));
-                self.with(Ps::Block);
-                for (b, ring) in &rings {
-                    if let Some(l) = &self.isles[*b].land {
-                        self.draw(l, &Obj { ring: *ring, ..plain });
-                    }
-                }
-                if s.patch() {
-                    if let Some(p) = &self.isles[&s.biome].patch {
-                        self.draw(p, &plain);
-                    }
-                }
-                for m in &blocks {
-                    self.draw(&self.block, &Obj { world: *m, ..plain });
+            self.state(&self.write, Some(0));
+            self.with(Ps::Block);
+            self.draw_land(s, &rings, &plain);
+            for m in &blocks {
+                self.draw(&self.block, &Obj { world: *m, ..plain });
+            }
+            self.with(Ps::Skin);
+            self.state(&self.write, None);
+            for (kind, n, world) in &beasts {
+                if let Some((b, wool)) = &self.beasts[kind.skin][*n] {
+                    self.bind(1, self.textures[if *wool { kind.wool.unwrap_or(kind.skin) } else { kind.skin }].clone());
+                    self.draw(b, &Obj { world: *world, uv: [1.0 / kind.sheet[0], 1.0 / kind.sheet[1], 0.0, 0.0], ..plain });
                 }
             }
             if s.player_visible {
@@ -535,6 +583,22 @@ impl Gfx {
                     self.bind(1, flow.clone());
                     if let Some(m) = &i.falls {
                         self.draw(m, &Obj { ring: *ring, tint, uv: [0.5 / 16.0, 1.0 / 16.0, 20.0, 0.0], ..plain });
+                    }
+                }
+            }
+            if wet {
+                self.with(Ps::Card);
+                let (fall, much) = s.falling;
+                let light = mix([0.42, 0.46, 0.62], [1.0, 1.0, 1.0], day);
+                if fall == Fall::Petals {
+                    for (n, world, a) in life::petals(s.clock) {
+                        self.bind(1, drops[n].clone());
+                        self.draw(&self.card, &Obj { world, tint: four(light, a * much), uv: [1.0, 1.0, 0.0, 0.0], ..plain });
+                    }
+                } else if let Some(m) = &self.curtain {
+                    self.bind(1, drops[0].clone());
+                    for world in life::curtains(fall, s.clock, s.eye_turn[1]) {
+                        self.draw(m, &Obj { world, tint: four(light, much * if fall == Fall::Rain { 0.55 } else { 0.9 }), uv: [1.0, 1.0, 0.0, 0.0], ..plain });
                     }
                 }
             }

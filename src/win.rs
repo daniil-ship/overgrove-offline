@@ -160,6 +160,19 @@ pub fn hour() -> f32 {
     let t = unsafe { GetLocalTime() };
     t.wHour as f32 + t.wMinute as f32 / 60.0
 }
+/// How many seconds the player's clock is ahead of UTC.
+pub fn offset() -> i64 {
+    let (l, u) = unsafe { (GetLocalTime(), windows::Win32::System::SystemInformation::GetSystemTime()) };
+    let m = (l.wHour as i64 - u.wHour as i64) * 60 + l.wMinute as i64 - u.wMinute as i64;
+    // From UTC-12 to UTC+14, in quarters of an hour.
+    let m = if m > 840 { m - 1440 } else if m < -720 { m + 1440 } else { m };
+    (m as f64 / 15.0).round() as i64 * 900
+}
+/// Month, day and hour on the player's clock.
+pub fn date() -> (u16, u16, u16) {
+    let t = unsafe { GetLocalTime() };
+    (t.wMonth, t.wDay, t.wHour)
+}
 /// Hands idle memory back to Windows.
 /// Returns memory that was used and freed again, such as for unpacking pictures, to Windows.
 pub fn tidy() {

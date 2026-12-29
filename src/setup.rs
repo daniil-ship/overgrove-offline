@@ -3,7 +3,7 @@ use crate::{config::VERSION, win};
 use std::{env, fs, path::{Path, PathBuf}, process::Command};
 use windows::{
     Win32::{
-        System::{Com::*, Registry::*},
+        System::Registry::*,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::*,
@@ -64,23 +64,10 @@ pub fn install(start_menu: bool, desktop: bool) -> std::result::Result<(), Strin
     let bad = |e: windows::core::Error| format!("Overgrove is installed, but Windows refused a shortcut: {}", e.message());
     for (link, want) in links().iter().zip([start_menu, desktop]) {
         if want {
-            shortcut(link, &to).map_err(bad)?;
+            crate::desktop::shortcut(link, &to, "").map_err(bad)?;
         }
     }
     register(&to).map_err(bad)
-}
-fn shortcut(link: &Path, to: &Path) -> Result<()> {
-    if let Some(d) = link.parent() {
-        let _ = fs::create_dir_all(d);
-    }
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-        l.SetPath(&HSTRING::from(to))?;
-        l.SetWorkingDirectory(&HSTRING::from(to.parent().unwrap_or(to)))?;
-        l.SetDescription(w!("Minecraft launcher"))?;
-        l.cast::<IPersistFile>()?.Save(&HSTRING::from(link), true)
-    }
 }
 fn register(exe: &Path) -> Result<()> {
     unsafe {
@@ -124,6 +111,9 @@ pub fn uninstall(data: &Path) {
     }
     for l in links() {
         let _ = fs::remove_file(l);
+    }
+    if aside("OVERGROVE_INSTALL").is_none() {
+        let _ = crate::desktop::taskbar(&[]);
     }
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &key());

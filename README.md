@@ -2,7 +2,7 @@
 
 # Overgrove
 
-A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 MB, around 100 MB of memory, written in Rust. Your instances live on floating islands, and pressing Play builds a portal that opens when the game does.
+A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 MB, around 100 MB of memory, written in Rust. Your instances live on floating islands with animals and weather, and pressing Play builds a portal that opens when the game does.
 
 ![The home page](docs/home.png)
 
@@ -14,8 +14,12 @@ A small, fast Minecraft: Java Edition launcher for Windows. One file of about 7 
 - **Optimize** adds well-known performance mods and a sensible amount of memory, and can undo it.
 - **Skins:** a wardrobe, one-click outfits, a skin editor that paints on the player, and skins by player name.
 - **Moving in and out:** copies instances from other launchers, opens `.mrpack` and `.zip`, and exports both.
-- **Care:** world backups, screenshots, a log that explains common crashes, repair, mod updates.
-- Several accounts, Discord status, screen reader support, automatic updates.
+- **Safe updates:** read what's new first, go back to an earlier setup with one click, and move an instance to another Minecraft version with a backup.
+- **Find the broken mod:** a few starts of the game tell you which mod breaks it.
+- **Sharing:** a code gives a friend the same mods and settings.
+- **Care:** world backups, screenshots, a log that explains common crashes, repair, mod lists.
+- **Close at hand:** taskbar list, desktop shortcuts, servers, Realms and recent worlds on Home, and a card with your time in Minecraft.
+- Several accounts, Discord status, screen reader support, five text sizes, automatic updates.
 
 ![Browsing Modrinth](docs/browse.png)
 

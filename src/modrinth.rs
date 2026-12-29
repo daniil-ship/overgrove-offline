@@ -10,6 +10,9 @@ use std::{
 
 const API: &str = "https://api.modrinth.com/v2";
 const IRIS: &str = "YL57xq9U";
+/// Words in the errors of `install` that mean the thing itself doesn't fit, not that something went wrong.
+pub const NOT_FOR: &str = "has no version for";
+pub const CLASH: &str = "doesn't work together with";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -210,6 +213,8 @@ pub struct Version {
     pub files: Vec<File>,
     #[serde(default)]
     pub dependencies: Vec<Need>,
+    #[serde(default)]
+    pub changelog: Option<String>,
 }
 impl Version {
     pub fn file(&self) -> Result<&File, String> {
@@ -233,6 +238,15 @@ pub fn versions(id: &str, k: Kind, lock: Option<&Lock>) -> Result<Vec<Version>, 
         }
     }
     net::json(&u)
+}
+
+/// Versions by their ids, in any order. Those Modrinth no longer has are left out.
+pub fn by_ids(ids: &[&str], with_changelog: bool) -> Result<Vec<Version>, String> {
+    let mut all = vec![];
+    for some in ids.chunks(100) {
+        all.extend(net::json::<Vec<Version>>(&format!("{API}/versions?include_changelog={with_changelog}&ids={}", net::escape(&json!(some).to_string())))?);
+    }
+    Ok(all)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -274,8 +288,14 @@ pub struct Item {
     pub icon: Option<String>,
     #[serde(skip)]
     pub off: bool,
+    /// Modrinth has it for the version that was asked about.
+    #[serde(skip)]
+    pub fits: bool,
     #[serde(skip)]
     pub newer: Option<Box<Version>>,
+    /// Why Horizon's library took it back.
+    #[serde(skip)]
+    pub withdrawn: String,
 }
 const OFF: &str = ".disabled";
 pub struct Place {
@@ -328,7 +348,7 @@ impl Place {
                 let file = format!("{folder}/{plain}");
                 // Horizon keeps its own list of what is on.
                 let off = if horizon && kind == Kind::Mod { !crate::horizon_mods::is_on(self, plain.trim_end_matches(".hmod")) } else { off };
-                let mut i = known.iter().find(|i| i.file == file).cloned().unwrap_or(Item { kind, project: String::new(), version: String::new(), title: plain.rsplit_once('.').map_or(plain, |n| n.0).into(), file, url: String::new(), sha1: String::new(), sha512: String::new(), size: 0, number: String::new(), icon: None, off, newer: None });
+                let mut i = known.iter().find(|i| i.file == file).cloned().unwrap_or(Item { kind, project: String::new(), version: String::new(), title: plain.rsplit_once('.').map_or(plain, |n| n.0).into(), file, url: String::new(), sha1: String::new(), sha512: String::new(), size: 0, number: String::new(), icon: None, off, fits: false, newer: None, withdrawn: String::new() });
                 i.off = off;
                 out.push(i);
             }
@@ -352,6 +372,10 @@ impl Place {
             return Err(format!("{} is in the folder twice. Remove one of them first.", i.title));
         }
         fs::rename(from, to).map_err(|_| format!("Couldn't change {}. Close the game first.", i.title))
+    }
+    /// Overgrove's own folder, from instances/<id>/content.json.
+    pub fn root(&self) -> &Path {
+        self.list.ancestors().nth(3).unwrap_or(&self.list)
     }
     /// To the recycle bin.
     pub fn remove(&self, i: &Item) -> Result<(), String> {
@@ -400,7 +424,8 @@ impl Place {
             let ls = match k { Kind::ResourcePack => vec!["minecraft"], Kind::Shader => vec!["iris", "optifine", "vanilla", "canvas"], _ => self.lock.loaders(k) };
             let new: Found = net::post(&format!("{API}/version_files/update"), &json!({"hashes": hashes, "algorithm": "sha1", "loaders": ls, "game_versions": [self.lock.mc]}))?;
             for i in items.iter_mut().filter(|i| i.kind == k) {
-                i.newer = new.get(&i.sha1).filter(|v| v.id != i.version && !v.files.iter().any(|f| f.hashes.sha1 == i.sha1)).cloned().map(Box::new);
+                i.fits = new.contains_key(&i.sha1);
+                i.newer = new.get(&i.sha1).filter(|v| v.id != i.version && !v.files.iter().any(|f| f.hashes.sha1 == i.sha1)).map(|v| Box::new(Version { changelog: None, ..v.clone() }));
             }
         }
         Ok(items)
@@ -418,7 +443,7 @@ impl Place {
             return Ok(Vec::new());
         }
         let ver_ids: Vec<&str> = enabled.iter().map(|i| i.version.as_str()).collect();
-        let versions: Vec<Version> = net::json(&format!("{API}/versions?ids={}", net::escape(&json!(ver_ids).to_string())))?;
+        let versions = by_ids(&ver_ids, false)?;
         let enabled_projects: std::collections::HashSet<&str> = enabled.iter().filter(|i| !i.project.is_empty()).map(|i| i.project.as_str()).collect();
 
         let mut raw: Vec<(IssueKind, String, String)> = Vec::new();
@@ -475,7 +500,7 @@ impl Place {
                 None => {
                     let all = versions(&id, k, Some(&self.lock))?;
                     let best = all.iter().position(|v| v.version_type == "release").unwrap_or(0);
-                    all.into_iter().nth(best).ok_or(format!("{} has no version for {} {}.", p.title, self.lock.loader.label(), self.lock.mc))?
+                    all.into_iter().nth(best).ok_or(format!("{} {NOT_FOR} {} {}.", p.title, self.lock.loader.label(), self.lock.mc))?
                 }
             };
             for n in &v.dependencies {
@@ -486,7 +511,7 @@ impl Place {
                 };
                 if n.dependency_type == "incompatible" {
                     if let Some(i) = have.iter().find(|i| i.project == id) {
-                        return Err(format!("{} doesn't work together with {}, which this instance has.", p.title, i.title));
+                        return Err(format!("{} {CLASH} {}, which this instance has.", p.title, i.title));
                     }
                 } else if n.dependency_type == "required" && !queue.iter().any(|q| q.1 == id) {
                     queue.push((Kind::Mod, id, None, true));
@@ -504,12 +529,20 @@ impl Place {
             if to.exists() && !old.iter().any(|o| o.file == file) && net::sha1_of(&to).as_deref() != Some(&f.hashes.sha1) {
                 return Err(format!("A different file called {} is already there. Remove it first.", f.filename));
             }
+            // Where the old one lies now, before the new one can take its name. What was off stays off.
+            let lay: Vec<PathBuf> = old.iter().map(|o| self.path(o)).collect();
+            let was_off = !lay.is_empty() && lay.iter().all(|p| p.extension().is_some_and(|e| e == &OFF[1..]));
             net::download(&f.url, &to, &f.hashes.sha1, &|n| tick(&format!("Getting {}", p.title), n as f32 / f.size.max(1) as f32))?;
-            for o in old.iter().filter(|o| o.file != file || o.off) {
-                let _ = crate::win::recycle(&self.path(o));
+            for o in lay.iter().filter(|o| **o != to) {
+                let _ = crate::win::recycle(o);
+            }
+            if was_off {
+                let mut off = to.clone().into_os_string();
+                off.push(OFF);
+                fs::rename(&to, off).map_err(|e| format!("Couldn't keep {} switched off: {e}", p.title))?;
             }
             have.retain(|i| !old.iter().any(|o| o.file == i.file) && i.file != file);
-            have.push(Item { kind: k, project: id, version: v.id.clone(), title: p.title.clone(), file, url: f.url.clone(), sha1: f.hashes.sha1.clone(), sha512: f.hashes.sha512.clone(), size: f.size, number: v.version_number.clone(), icon: p.icon_url.clone(), off: false, newer: None });
+            have.push(Item { kind: k, project: id, version: v.id.clone(), title: p.title.clone(), file, url: f.url.clone(), sha1: f.hashes.sha1.clone(), sha512: f.hashes.sha512.clone(), size: f.size, number: v.version_number.clone(), icon: p.icon_url.clone(), off: false, fits: false, newer: None, withdrawn: String::new() });
             // Saved after every file, so a broken connection loses nothing. Read again first: the player may have changed the list meanwhile.
             let new = have.last().cloned().unwrap();
             self.change(|l| {
