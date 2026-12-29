@@ -2,9 +2,9 @@
 
 # Overgrove
 
-A small, fast Minecraft: Java Edition launcher for Windows. One file under 8 MB, around 100 MB of memory, written in Rust.
+Overgrove is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and uses around 100 MB of memory.
 
-Your instances live on floating islands with animals and weather, which you can rebuild block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
+The islands have animals and weather, and you can rebuild them block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
 [**Download for Windows**](https://github.com/zourfr/overgrove/releases/latest)
 
