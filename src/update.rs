@@ -55,12 +55,16 @@ pub fn fetch(n: &Newer, dir: &Path, tick: &(dyn Fn(&str, f32) -> bool + Sync)) -
     }
     Ok(to)
 }
-/// Windows lets a running program be renamed but not replaced: step aside, put the new one in place, start it.
+/// Windows lets a running program be renamed but not replaced. An older version may still be running under the first name.
+pub fn step_aside(exe: &Path) -> std::io::Result<PathBuf> {
+    let old = (0..20).map(|n| exe.with_extension(format!("old{n}"))).find(|o| !o.exists() || fs::remove_file(o).is_ok());
+    let old = old.unwrap_or_else(|| exe.with_extension("old"));
+    fs::rename(exe, &old).map(|()| old)
+}
+/// Steps aside, puts the new one in place and starts it.
 pub fn swap(new: &Path) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let old = me.with_extension("old");
-    let _ = fs::remove_file(&old);
-    fs::rename(&me, &old).map_err(|e| format!("Windows didn't let Overgrove update itself: {e}"))?;
+    let old = step_aside(&me).map_err(|e| format!("Windows didn't let Overgrove update itself: {e}"))?;
     if let Err(e) = fs::copy(new, &me) {
         let _ = fs::rename(&old, &me);
         return Err(format!("The update could not be put in place: {e}"));
@@ -68,10 +72,10 @@ pub fn swap(new: &Path) -> Result<(), String> {
     let _ = fs::remove_file(new);
     Command::new(&me).arg("--again").spawn().map(|_| ()).map_err(|e| format!("Updated, but it could not start again by itself: {e}"))
 }
-/// The version before this one, left by the last update.
-pub fn tidy() {
-    if let Ok(me) = std::env::current_exe() {
-        let _ = fs::remove_file(me.with_extension("old"));
+/// The versions before this one, left by updates. One that still runs stays until next time.
+pub fn tidy(exe: &Path) {
+    for end in ["old".into(), "part".into()].into_iter().chain((0..20).map(|n| format!("old{n}"))) {
+        let _ = fs::remove_file(exe.with_extension(end));
     }
 }
 pub fn sha256(data: &[u8]) -> Option<String> {
@@ -82,6 +86,24 @@ pub fn sha256(data: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An open file can't be deleted, just like a program that runs.
+    #[test]
+    fn steps_aside_twice_while_the_first_still_runs() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("overgrove-aside-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Overgrove.exe");
+        fs::write(&exe, "1").unwrap();
+        let first = step_aside(&exe).unwrap();
+        let running = fs::OpenOptions::new().read(true).share_mode(1).open(&first).unwrap();
+        fs::write(&exe, "2").unwrap();
+        let second = step_aside(&exe).unwrap();
+        assert!(first != second && fs::read(&second).unwrap() == b"2");
+        drop(running);
+        tidy(&exe);
+        assert!(!first.exists() && !second.exists());
+        fs::remove_dir(&dir).unwrap();
+    }
     #[test]
     fn versions_and_checksums() {
         assert!(parts("v1.10.0") > parts("1.9.3") && parts("1.2").is_none() && parts("1.2.3-beta").is_none());

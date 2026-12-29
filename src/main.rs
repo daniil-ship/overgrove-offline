@@ -170,7 +170,9 @@ fn main() {
         }
         setup::refresh();
     }
-    update::tidy();
+    if let Ok(me) = std::env::current_exe() {
+        update::tidy(&me);
+    }
     report::watch(&root);
     if let Err(e) = run(ask) {
         let s = HSTRING::from(format!("Overgrove could not start its window. Updating your graphics driver usually fixes this.\n\n{e}"));

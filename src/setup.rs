@@ -53,11 +53,8 @@ pub fn install(start_menu: bool, desktop: bool) -> std::result::Result<(), Strin
     if !same(&me, &to) {
         let part = to.with_extension("part");
         fs::copy(&me, &part).map_err(e)?;
-        // An older one may be running: it can be renamed, not replaced.
         if to.exists() {
-            let old = to.with_extension("old");
-            let _ = fs::remove_file(&old);
-            fs::rename(&to, &old).map_err(e)?;
+            crate::update::step_aside(&to).map_err(e)?;
         }
         fs::rename(&part, &to).map_err(e)?;
     }
@@ -128,7 +125,7 @@ pub fn uninstall(data: &Path) {
             }
         }
     }
-    let _ = fs::remove_file(exe().with_extension("old"));
+    crate::update::tidy(&exe());
     // Only goes when nothing else is in it.
     let _ = fs::remove_dir(dir());
     if !quiet {

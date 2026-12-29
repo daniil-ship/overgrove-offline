@@ -442,11 +442,16 @@ impl App {
             return;
         }
         let dir = self.store.root.join("cache");
-        self.job("update", &format!("Overgrove {}", n.version), move |tick| update::fetch(&n, &dir, tick), |a, file| match update::swap(&file) {
+        self.job("update", &format!("Overgrove {}", n.version), move |tick| update::fetch(&n, &dir, tick), |a, file| {
             // A game may have been started while it downloaded: restarting now would cut it off.
-            _ if a.launch.is_some() || !a.background_runs.is_empty() => a.say("The update is downloaded. Close the game, then press Update again."),
-            Ok(()) => a.quit = true,
-            Err(e) => a.say(e),
+            if a.launch.is_some() || !a.background_runs.is_empty() {
+                a.say("The update is downloaded. Close the game, then press Update again.");
+                return;
+            }
+            match update::swap(&file) {
+                Ok(()) => a.quit = true,
+                Err(e) => a.say(e),
+            }
         });
     }
 }

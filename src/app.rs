@@ -1069,14 +1069,23 @@ impl App {
         let k = self.scene.room();
         let ink = [0, 1, 2, 3].map(|i| t.ink[i] + (1.0 - t.ink[i]) * k);
         let soft = [0, 1, 2, 3].map(|i| t.soft[i] + (1.0 - t.soft[i]) * k);
+        let names = [(Page::Home, "Home"), (Page::Instances, "Instances"), (Page::Browse, "Browse"), (Page::Skins, "Skins")];
+        let widths = names.map(|n| u.measure(n.1, 16.0, true) + 36.0);
+        let total: f32 = widths.iter().sum::<f32>() + 12.0;
+        let left = (w - total) / 2.0;
         u.icon("mark", 28.0, 35.0, 34.0, ink);
         if w > 900.0 {
-            u.text("Overgrove", 74.0, 37.0, 200.0, 24.0, true, ink);
-            let vx = 74.0 + u.measure("Overgrove", 24.0, true) + 10.0;
+            let mut vx = 74.0 + u.measure("Overgrove", 24.0, true) + 10.0;
+            let label = self.newer.as_ref().map(|n| format!("Update v{}", n.version)).unwrap_or_default();
+            let uw = u.button_width(&label, false, false);
+            // In a narrow window the update takes the place of the name.
+            if self.newer.is_some() && vx + uw > left - 12.0 {
+                vx = 74.0;
+            } else {
+                u.text("Overgrove", 74.0, 37.0, 200.0, 24.0, true, ink);
+            }
             if let Some(n) = self.newer.clone() {
-                let label = format!("Update v{}", n.version);
-                let uw = u.measure(&label, 12.5, true) + 20.0;
-                if u.button("top update", r(vx, 37.0, uw, 30.0), Kind::Primary, None, &label, "Download and install update now", !self.busy("update")) {
+                if u.button("top update", r(vx, 34.0, uw, 36.0), Kind::Primary, None, &label, "Download and install update now", !self.busy("update")) {
                     self.update_now(n);
                 }
             } else {
@@ -1098,10 +1107,6 @@ impl App {
                 }
             }
         }
-        let names = [(Page::Home, "Home"), (Page::Instances, "Instances"), (Page::Browse, "Browse"), (Page::Skins, "Skins")];
-        let widths = names.map(|n| u.measure(n.1, 16.0, true) + 36.0);
-        let total: f32 = widths.iter().sum::<f32>() + 12.0;
-        let left = (w - total) / 2.0;
         u.panel(r(left, 28.0, total, 48.0), 16.0);
         let at = names.iter().position(|n| n.0 == self.scene.page).unwrap_or(0);
         let px = u.ease(id("tab x"), widths[..at].iter().sum());
@@ -1948,6 +1953,7 @@ impl App {
             "skins" => self.go(Page::Skins),
             "browse" => self.go(Page::Browse),
             "find" => self.browse.text.set(b),
+            "update" => if let Some(n) = self.newer.clone() { self.update_now(n) },
             "packs" => self.kind(crate::modrinth::Kind::ModPack),
             "kind" => self.kind(crate::modrinth::Kind::ALL[b.parse::<usize>().unwrap_or(0) % 5]),
             "detail" => self.first_detail(b.parse().unwrap_or(0)),

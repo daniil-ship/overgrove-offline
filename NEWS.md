@@ -1,3 +1,9 @@
+## Fixed in 0.1.10
+
+- Updating could fail with "Access is denied" when Overgrove was installed again while it was open.
+- If a game starts while an update downloads, Overgrove now waits instead of opening a second window.
+- The Update button has room for its words, also in a narrow window.
+
 ## A room for your skins
 
 - **Wardrobe room.** Skins has its own room now, so whatever you build on your island can't get in the way of your player.
@@ -12,7 +18,7 @@
 
 - A **Logs** button sits next to Cancel and Back. It shows every step as it happens, then what the game writes, with errors in red.
 
-## Fixed
+## Also fixed in 0.1.9
 
 - Overgrove could crash on start when a custom island was made for another biome than its instance has now.
 - A custom island could lose its look after new textures arrived.
