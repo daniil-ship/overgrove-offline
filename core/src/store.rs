@@ -166,8 +166,10 @@ pub struct Settings {
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
     /// The language of the interface: "en" or "ru".
+    #[serde(default = "default_language")]
     pub language: String,
     /// Look for broken mods and missing dependencies when an instance opens.
+    #[serde(default = "default_check_files")]
     pub check_files: bool,
 }
 
@@ -204,6 +206,16 @@ impl Default for Settings {
             check_files: true,
         }
     }
+}
+
+/// The language a settings file without one starts on.
+fn default_language() -> String {
+    "en".into()
+}
+
+/// The file check a settings file without one starts on.
+fn default_check_files() -> bool {
+    true
 }
 
 /// A quarter of the PC's RAM, kept between 2 and 4 GB.
