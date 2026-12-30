@@ -355,6 +355,9 @@ impl App {
                 Err(e) => self.say(e),
             }
         }
+        // Count the input's own height, so the field and button sit inside the
+        // scrollable content and stay reachable no matter how many accounts there are.
+        y += 46.0;
         u.clip_to(None);
         u.set_height("settings accounts", y - v.y + off);
     }
