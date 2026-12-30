@@ -320,7 +320,7 @@ impl App {
                 &format!("Updating {}", n.title),
                 move |tick| {
                     if is_horizon {
-                        crate::horizon_mods::install(&place, &crate::horizon_mods::fetch_index(place.root())?, &item.project, tick).map(|()| vec![item.title.clone()])
+                        crate::horizon_mods::install(&place, &crate::horizon_mods::fetch_index(&place)?, &item.project, tick).map(|()| vec![item.title.clone()])
                     } else {
                         place.install(kind, &project, Some(*v), world.as_deref(), tick)
                     }
@@ -334,7 +334,7 @@ impl App {
     }
 
     /// The large panel beside the list of instances.
-    pub(super) fn manage(&mut self, u: &mut Ui, c: Rect, i: &Instance) {
+    pub(super) fn manage(&mut self, u: &mut Ui, g: &mut Gfx, c: Rect, i: &Instance) {
         let t = u.theme;
         let Some(tab) = self.manage.tab else { return };
         if self.manage.of != i.id {
@@ -345,8 +345,14 @@ impl App {
         u.panel(c, 28.0);
         let pw = u.button_width("Play", true, false);
         let x = c.x + c.w - 20.0 - pw;
-        if u.button("play managed", r(x - 50.0, c.y + 20.0, pw, 44.0), Kind::Primary, Some("play"), "Play", "", true) {
+        if self.play_button(u, "play managed", r(x - 50.0, c.y + 20.0, pw, 44.0), "play", "Play", Some(i)) {
             self.start(&i.id, None);
+        }
+        // Here too: this panel covers the card that has it, and stays open while a game runs.
+        let bw = u.button_width("Build island", false, false);
+        let x = x - bw - 6.0;
+        if u.button("build managed", r(x - 50.0, c.y + 20.0, bw, 44.0), Kind::Quiet, None, "Build island", "Customize this island in 3D", self.textures) {
+            self.open_island_editor(g);
         }
         if u.button("done managing", r(c.x + c.w - 62.0, c.y + 20.0, 44.0, 44.0), Kind::Ghost, Some("close"), "", "Done", true) {
             self.manage.tab = None;
@@ -562,7 +568,7 @@ impl App {
             let tw = b.w - if i.newer.is_some() { 296.0 } else { 250.0 };
             u.text(&i.title, b.x + 70.0, b.y + 12.0, tw, 15.0, true, t.ink);
             let line = if !i.withdrawn.is_empty() { format!("{} {}", if i.off { "Switched off." } else { "Withdrawn." }, i.withdrawn) } else { match (&i.newer, i.number.is_empty()) { (Some(v), _) => format!("{} can become {}", i.number, v.version_number), (_, true) => "Added by hand".into(), _ => i.number.clone() } };
-            u.text(&line, b.x + 70.0, b.y + 34.0, tw, 13.0, false, if !i.withdrawn.is_empty() { t.bad } else if i.newer.is_some() { t.leaf } else { t.soft });
+            u.text(&line, b.x + 70.0, b.y + 34.0, tw, 13.0, false, if !i.withdrawn.is_empty() { t.bad } else if i.newer.is_some() { t.leaf_ink } else { t.soft });
             u.alpha = outer;
             let mut x = b.x + b.w - 50.0;
             if u.button(&format!("bin {}", i.file), r(x, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", &format!("Remove {}", i.title), true) {
@@ -873,24 +879,26 @@ impl App {
 
         u.text("Minecraft version", x, y, half, 13.0, false, t.soft);
         u.text("Mod loader", x + half + 10.0, y, half, 13.0, false, t.soft);
-        let mut all: Vec<String> = match &self.versions { Some(Ok(v)) => v.iter().filter(|v| v.release).map(|v| v.id.clone()).collect(), _ => vec![] };
-        if !all.contains(&i.version) {
-            all.insert(0, i.version.clone());
-        }
-        if self.versions.is_none() && m.asked.is_none() {
-            let root = self.store.root.clone();
-            self.background(move || News::Versions(versions(&root)));
-        }
-        let at = all.iter().position(|v| *v == i.version).unwrap_or(0);
-        if let Some(n) = self.dropdown(u, "option version", r(x, y + 22.0, half, 44.0), "Minecraft version", &all, at) {
-            if all[n] != i.version {
+        let at = r(x, y + 22.0, half, 44.0);
+        if i.loader == Loader::Horizon {
+            let mut all = self.horizon_list().and_then(|l| l.ok()).unwrap_or_default();
+            if !all.contains(&i.version) {
+                all.insert(0, i.version.clone());
+            }
+            let now = all.iter().position(|v| *v == i.version).unwrap_or(0);
+            if let Some(n) = self.dropdown(u, "option version", at, "Minecraft version", &all, now).filter(|n| all[*n] != i.version) {
                 self.open(Sheet::Version(all[n].clone()));
             }
+        } else if self.opens(u, "option version", at, "Minecraft version", &i.version) {
+            self.open(Sheet::Versions);
         }
         let names: Vec<String> = Loader::ALL.iter().map(|l| if *l == Loader::Vanilla { "None".into() } else { l.label().to_string() }).collect();
         let at = Loader::ALL.iter().position(|l| *l == i.loader).unwrap_or(0);
         if let Some(n) = self.dropdown(u, "option loader", r(x + half + 10.0, y + 22.0, half, 44.0), "Mod loader", &names, at) {
             (new.loader, new.loader_version) = (Loader::ALL[n], None);
+            if new.loader == Loader::Horizon {
+                new.version = overgrove_core::horizon_fit(&new.version);
+            }
         }
         y += 82.0;
         if i.loader != Loader::Vanilla {
@@ -915,10 +923,9 @@ impl App {
                 Some(Err(e)) => {
                     u.text(&e.clone(), x, y + 34.0, iw, 15.0, false, t.bad);
                 }
-                Some(Ok(l)) if l.is_empty() => u.text(&format!("{} doesn't support Minecraft {} yet.", i.loader.label(), i.version), x, y + 34.0, iw, 15.0, false, t.bad),
+                Some(Ok(l)) if l.is_empty() => u.text(&format!("{} doesn't support Minecraft {}.", i.loader.label(), i.version), x, y + 34.0, iw, 15.0, false, t.bad),
                 Some(Ok(l)) => {
-                    let mut n = vec!["Newest stable".to_string()];
-                    n.extend(l.iter().map(|v| if v.stable { v.id.clone() } else { format!("{} (test version)", v.id) }));
+                    let n = new::loader_names(i.loader, l);
                     let ids: Vec<String> = l.iter().map(|v| v.id.clone()).collect();
                     let at = i.loader_version.as_ref().and_then(|v| ids.iter().position(|l| l == v)).map_or(0, |p| p + 1);
                     if let Some(p) = self.dropdown(u, "option loader version", r(x, y + 22.0, iw, 44.0), "Loader version", &n, at) {

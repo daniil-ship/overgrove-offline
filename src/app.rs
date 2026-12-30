@@ -18,9 +18,15 @@ mod mods;
 mod new;
 mod optimize;
 mod paint;
+mod picker;
 pub mod recap;
 mod settings;
 mod welcome;
+
+/// Shown beside the name of an account that isn't a Microsoft one.
+const OFFLINE: &str = "Offline profile";
+/// What a screen reader says after the name of something locked.
+const LOCKED: &str = "Locked: needs a Microsoft account that owns Minecraft";
 use looks::*;
 
 /// How much higher everything sits without Windows' title bar.
@@ -46,6 +52,8 @@ struct Menu {
     items: Vec<String>,
     at: usize,
     fresh: bool,
+    /// From this item on they need a Microsoft account.
+    locked: usize,
 }
 /// What the live log follows. It is held on to, so the last lines stay readable after the end.
 #[derive(Clone)]
@@ -68,7 +76,8 @@ enum Sheet {
     Player,
     Server(Option<usize>),
     Remove(String),
-    SignInPrompt(String, Option<String>),
+    /// "Sign in to use this": what for, and what its demo button starts instead of any instance that has one.
+    Needs(String, Option<(String, Option<String>)>),
     /// A mod was chosen for an instance that cannot run mods yet.
     Loader(crate::modrinth::Kind, String, String),
     /// Mod setups from before each update.
@@ -76,6 +85,7 @@ enum Sheet {
     /// What the update of `mods.about` changes.
     Changes,
     List(Option<usize>),
+    Versions,
     /// Another Minecraft version for the chosen instance.
     Version(String),
     /// The search for the mod that breaks the game.
@@ -118,6 +128,8 @@ pub struct App {
     launch: Option<Launch>,
     playing: String,
     playing_id: String,
+    /// Who plays, when it isn't a Microsoft account.
+    playing_as: String,
     since: Option<Instant>,
     background_runs: Vec<RunningInstance>,
     recorded: bool,
@@ -169,6 +181,7 @@ pub struct App {
     discord: Option<Discord>,
     told: bool,
     default_jvm: Field,
+    accent: picker::Picker,
     recent_worlds: Vec<(String, u64)>,
     recent_worlds_of: String,
     realms: Vec<Realm>,
@@ -236,8 +249,7 @@ fn a_range_of_versions_is_no_warning() {
 }
 
 impl App {
-    pub fn new(hwnd: HWND, dev_tex: Option<PathBuf>) -> App {
-        let mut store = Store::open();
+    pub fn new(hwnd: HWND, mut store: Store, dev_tex: Option<PathBuf>) -> App {
         store.instances.sort_by_key(|i| std::cmp::Reverse(i.last_played));
         if !store.instances.iter().any(|i| i.id == store.settings.selected) {
             store.settings.selected = store.instances.first().map_or(String::new(), |i| i.id.clone());
@@ -247,16 +259,23 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let mut default_jvm = Field::default();
         default_jvm.set(&store.settings.default_jvm_args);
+        let mut accent = picker::Picker::new([0.38, 0.75, 0.48]);
+        if let Some(c) = crate::ui::colour(&store.settings.accent) {
+            accent.set(c);
+        }
         let mut a = App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
-            textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
+            textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, launch: None, playing: String::new(), playing_id: String::new(), playing_as: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
-            default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
+            default_jvm, accent, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
         a.refresh_recent_worlds();
+        for i in a.store.instances.iter_mut().filter(|i| i.loader == Loader::Horizon) {
+            i.version = overgrove_core::horizon_fit(&i.version);
+        }
         for i in a.store.instances.iter().filter(|i| i.loader == Loader::Horizon) {
             // What can't be moved now is tried again next time.
             let _ = crate::horizon_mods::settle(&place_of(&a.store, i));
@@ -336,7 +355,49 @@ impl App {
         true
     }
     pub fn skin(&self) -> String {
-        self.trying.clone().unwrap_or_else(|| self.store.settings.skin.clone())
+        self.trying.clone().unwrap_or_else(|| self.worn())
+    }
+    fn worn(&self) -> String {
+        let s = &self.store.settings;
+        looks::allowed(&s.skin, &s.offline_skin, self.accounts.full())
+    }
+    /// The chosen account, as it is named everywhere.
+    fn account_name(&self) -> Option<String> {
+        self.accounts.current().map(|a| if a.kind == AccountKind::Offline { format!("{} ({OFFLINE})", a.name) } else { a.name.clone() })
+    }
+    /// The way into everything that needs a Microsoft account. Without one it says so, and answers false.
+    fn may(&mut self, what: &str) -> bool {
+        if !self.accounts.full() {
+            self.open(Sheet::Needs(what.into(), None));
+        }
+        self.accounts.full()
+    }
+    /// A button for something that needs a Microsoft account. Without one it shows a lock, and pressing it says why.
+    fn full_button(&mut self, u: &mut Ui, key: &str, b: Rect, kind: Kind, icon: Option<&'static str>, words: &str, tip: &str, enabled: bool, what: &str) -> bool {
+        if self.accounts.full() {
+            return u.button(key, b, kind, icon, words, tip, enabled);
+        }
+        let name = format!("{}. {LOCKED}", if words.is_empty() { tip } else { words });
+        // A small lock on a corner leaves the button's own icon and words as they are.
+        let chosen = u.button(key, b, kind, icon, words, if words.is_empty() { &name } else { tip }, enabled);
+        u.named(id(key), &name);
+        let t = u.theme;
+        u.fill(r(b.x + b.w - 13.0, b.y - 5.0, 20.0, 20.0), 10.0, t.panel);
+        u.icon("lock", b.x + b.w - 10.0, b.y - 2.0, 14.0, t.ink);
+        chosen && self.may(what)
+    }
+    /// Horizon's Play button has a lock while its owner isn't signed in.
+    fn play_button(&mut self, u: &mut Ui, key: &str, b: Rect, icon: &'static str, words: &str, i: Option<&Instance>) -> bool {
+        if i.is_some_and(|i| i.loader == Loader::Horizon) {
+            self.full_button(u, key, b, Kind::Primary, Some(icon), words, "", true, "Horizon")
+        } else {
+            u.button(key, b, Kind::Primary, Some(icon), words, "", true)
+        }
+    }
+    /// An instance whose demo can stand in: the chosen one if it has a demo.
+    fn demo_instance(&self) -> Option<String> {
+        let fits = |i: &&Instance| i.loader != Loader::Horizon && has_demo(&i.version);
+        self.current().filter(fits).or(self.store.instances.iter().filter(fits).max_by_key(|i| i.last_played)).map(|i| i.id.clone())
     }
     fn current(&self) -> Option<&Instance> {
         self.store.instances.iter().find(|i| i.id == self.store.settings.selected)
@@ -398,8 +459,8 @@ impl App {
                 "png" => match std::fs::read(&p) {
                     Ok(bytes) => {
                         let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                        self.new_skin(&stem, &bytes);
                         self.go(Page::Skins);
+                        self.new_skin(&stem, &bytes);
                     }
                     Err(e) => self.say(format!("Could not read {}: {e}", p.display())),
                 },
@@ -523,6 +584,10 @@ impl App {
         }
     }
     /// The game has the screen, so there is nothing to draw.
+    /// A message that leaves by itself is on the screen.
+    pub fn telling(&self) -> bool {
+        self.note.as_ref().is_some_and(|n| n.1.is_none())
+    }
     pub fn resting(&self) -> bool {
         self.launch.as_ref().is_some_and(|l| l.status().phase == Phase::Playing) && (self.scene.act == Act::Inside && self.scene.act_seconds() > 1.2 || !self.scene.motion) && !matches!(self.sheet, Some(Sheet::Console(_)))
     }
@@ -546,13 +611,17 @@ impl App {
             self.say(format!("{name} is already running."));
             return;
         }
-        if self.accounts.current().is_none() {
-            self.open(Sheet::SignInPrompt(id.into(), join));
+        let horizon = self.store.instances.iter().any(|i| i.id == id && i.loader == Loader::Horizon);
+        if horizon && !self.may("Horizon") || join.as_ref().is_some_and(|j| j.starts_with("realm:")) && !self.may("Playing on Realms") {
             return;
         }
-        self.start_confirmed(id, join);
+        if self.accounts.current().is_none() {
+            self.open(Sheet::Needs("The full game".into(), Some((id.into(), join))));
+            return;
+        }
+        self.start_confirmed(id, join, false);
     }
-    fn start_confirmed(&mut self, id: &str, join: Option<String>) {
+    fn start_confirmed(&mut self, id: &str, join: Option<String>, demo: bool) {
         if self.launch.is_some() {
             return;
         }
@@ -576,12 +645,17 @@ impl App {
         self.playing_id = i.id.clone();
         self.minimized_for_launch = false;
         self.launch_started = now();
-        (self.note, self.sheet, self.trying, self.editor, self.island_editor) = (None, None, None, None, None);
+        (self.note, self.sheet, self.island_editor) = (None, None, None);
+        // Paint that isn't saved stays on the easel.
+        if !self.editor.as_ref().is_some_and(|e| e.changed) {
+            (self.trying, self.editor) = (None, None);
+        }
         self.scene.island_edit = false;
         self.scene.hold = false;
         // The account's own skin shows by itself; without one, a small pack shows the skin worn here.
         let dress = (self.store.settings.skin_in_game && self.microsoft().is_none()).then(|| self.dress()).flatten();
-        let (root, account) = (self.store.root.clone(), self.accounts.current().map(|a| a.id.clone()));
+        let (root, account) = (self.store.root.clone(), self.accounts.current().filter(|_| !demo).map(|a| a.id.clone()));
+        self.playing_as = match &account { None => "Demo mode. ".into(), Some(_) if !self.accounts.full() => format!("{}. ", self.account_name().unwrap_or_default()), _ => String::new() };
         let who = move || account.map_or(Ok(Player::Demo), |a| Accounts::open(&root).player(&a));
         self.launch = Some(Launch::start(self.store.root.clone(), i, self.store.settings.memory_mb, who, join, dress));
         self.since = None;
@@ -591,7 +665,8 @@ impl App {
         self.scene.act(Act::Build);
     }
     fn dress(&self) -> Option<Dress> {
-        let s = self.skins.iter().find(|s| s.key == self.store.settings.skin)?;
+        let worn = self.worn();
+        let s = self.skins.iter().find(|s| s.key == worn)?;
         let i = tex::skin(&self.tex_dir, &s.key)?;
         let mut other = i.clone();
         tex::arms(&mut other, !s.slim);
@@ -805,7 +880,7 @@ impl App {
             "In the Launcher"
         };
         let state = if self.store.settings.discord_username {
-            self.accounts.current().map(|a| format!("@{}", a.name)).unwrap_or_default()
+            self.account_name().map(|n| format!("@{n}")).unwrap_or_default()
         } else {
             String::new()
         };
@@ -917,11 +992,13 @@ impl App {
                 self.name.set("");
                 self.loader = Loader::Vanilla;
                 self.fresh = Default::default();
-                if !matches!(self.versions, Some(Ok(_))) {
-                    self.versions = None;
-                    let root = self.store.root.clone();
-                    self.background(move || News::Versions(versions(&root)));
-                }
+                self.ask_versions();
+            }
+            Sheet::Versions => {
+                self.fresh = Default::default();
+                self.ask_versions();
+                let now = self.current().map(|i| i.version.clone()).unwrap_or_default();
+                self.fresh.show(&now, &self.versions);
             }
             Sheet::Loader(..) => self.loader = Loader::Fabric,
             Sheet::Server(at) => {
@@ -1181,7 +1258,7 @@ impl App {
         u.panel(b, 16.0);
         let k = id("face");
         let (hover, _, chosen) = u.hit(k, b);
-        let tip = self.accounts.current().map_or_else(|| "Accounts".into(), |a| format!("Accounts ({})", a.name));
+        let tip = self.account_name().map_or_else(|| "Accounts".into(), |n| format!("Accounts: {n}"));
         u.named(k, &tip);
         if self.textures {
             let key = self.skin();
@@ -1247,11 +1324,14 @@ impl App {
             let room = if h < 720.0 { 2 } else { 3 };
             let recent: &[(String, u64)] = if self.store.settings.show_recent_worlds { &self.recent_worlds } else { &[] };
             let live: Vec<Realm> = self.realms.iter().filter(|r| !r.expired).take(room - recent.len().min(1)).cloned().collect();
+            // Realms have a place here for someone who could join them after signing in.
+            let shut = !self.accounts.full() && live.is_empty() && recent.len() < room;
             let worlds: Vec<(String, String, Option<Realm>)> = live
                 .into_iter()
                 .map(|r| (r.name.clone(), if r.open { if r.version.is_empty() { format!("{}'s Realm", r.owner) } else { format!("{}'s Realm, {}", r.owner, r.version) } } else { "Realm, closed by its owner".into() }, Some(r)))
                 .chain(recent.iter().map(|w| (w.0.clone(), ago(w.1), None)))
                 .take(room)
+                .chain(shut.then(|| ("Realms".into(), "Your own and your friends'".into(), None)))
                 .collect();
             let rows = servers.len().max(1) as f32;
             let row_h = if servers.is_empty() { 54.0 } else { 64.0 };
@@ -1335,6 +1415,10 @@ impl App {
                     u.text(wname, b.x + 14.0, b.y + 9.0, b.w - 92.0, 15.0, true, t.ink);
                     u.text(more, b.x + 14.0, b.y + 29.0, b.w - 92.0, 13.0, false, t.soft);
                     let wk = format!("home world {n}");
+                    if shut && n + 1 == worlds.len() {
+                        self.full_button(u, &wk, r(b.x + b.w - 71.0, b.y + 7.0, 64.0, 40.0), Kind::Quiet, None, "Join", "", true, "Playing on Realms");
+                        continue;
+                    }
                     if u.button(&wk, r(b.x + b.w - 71.0, b.y + 7.0, 64.0, 40.0), Kind::Quiet, None, if realm.is_some() { "Join" } else { "Play" }, "", self.textures && realm.as_ref().is_none_or(|r| r.open)) {
                         match realm {
                             Some(r) => self.join_realm(r),
@@ -1348,7 +1432,7 @@ impl App {
         y -= 64.0;
         let label = if it.is_some() { "Play" } else { "Create an instance" };
         let bw = u.button_width(label, true, true);
-        if u.button("play", r(48.0, y, bw, 64.0), Kind::Primary, Some(if it.is_some() { "play" } else { "plus" }), label, "", true) {
+        if self.play_button(u, "play", r(48.0, y, bw, 64.0), if it.is_some() { "play" } else { "plus" }, label, it.as_ref()) {
             match &it {
                 Some(i) => self.start(&i.id.clone(), None),
                 None => self.open(Sheet::New),
@@ -1484,7 +1568,7 @@ impl App {
 
         let Some(i) = self.current().cloned() else { return };
         if self.manage.tab.is_some() {
-            self.manage(u, r(p.x + p.w + 12.0, p.y, w - p.x - p.w - 40.0, p.h), &i);
+            self.manage(u, g, r(p.x + p.w + 12.0, p.y, w - p.x - p.w - 40.0, p.h), &i);
             return;
         }
         let iw = (w - p.w - 84.0).min(640.0);
@@ -1492,7 +1576,7 @@ impl App {
         u.panel(c, 28.0);
         let pw = u.button_width("Play", true, false);
         let mut x = c.x + c.w - 24.0 - pw;
-        if u.button("play this", r(x, c.y + 24.0, pw, 44.0), Kind::Primary, Some("play"), "Play", "", true) {
+        if self.play_button(u, "play this", r(x, c.y + 24.0, pw, 44.0), "play", "Play", Some(&i)) {
             self.start(&i.id, None);
         }
         let bw_build = u.button_width("Build island", false, false);
@@ -1672,7 +1756,7 @@ impl App {
             _ => "Opening",
         };
         let title = format!("{verb} {}", self.playing);
-        let words = if playing { "Overgrove rests until you come back.".into() } else { s.map_or(String::new(), |s| s.text) };
+        let words = if playing { format!("{}Overgrove rests until you come back.", self.playing_as) } else { s.map_or(String::new(), |s| s.text) };
         let th = u.block_height(&title, 372.0, 26.0, true);
         let ph = th + 122.0;
         let p = r(28.0, u.size[1] - 28.0 - ph, 420.0, ph);
@@ -1765,12 +1849,13 @@ impl App {
         }
         let t = u.theme;
         let [w, h] = u.size;
-        (u.alpha, u.live) = (a, on && self.menu.is_none());
+        // Not on its first frame: the click that opened it would also press what is now under the mouse.
+        (u.alpha, u.live) = (a, on && !fresh && self.menu.is_none());
         u.fill(r(0.0, 0.0, w, h), 0.0, [0.03, 0.05, 0.08, 0.38]);
         // The top row still moves the window.
         u.over |= !chrome::on() || u.mouse[1] > chrome::ROW;
-        let ph = match s { Sheet::New | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Console(..) | Sheet::Import | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) => (h - 60.0).min(560.0), Sheet::Hunt => 380.0, Sheet::Recap => (h - 60.0).min(72.0 + recap::CARD[1] + 92.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::SignInPrompt(..) => 232.0, Sheet::Loader(..) => 256.0 };
-        let pw = match s { Sheet::Console(..) => 640.0, Sheet::New | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) | Sheet::Hunt | Sheet::Recap => 540.0, _ => 480.0f32 }.min(w - 40.0);
+        let ph = match s { Sheet::New | Sheet::Versions | Sheet::Settings => (h - 60.0).min(620.0), Sheet::Accounts => (h - 60.0).min(540.0), Sheet::Console(..) | Sheet::Import | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) => (h - 60.0).min(560.0), Sheet::Hunt => 380.0, Sheet::Recap => (h - 60.0).min(72.0 + recap::CARD[1] + 92.0), Sheet::Report => (h - 60.0).min(580.0), Sheet::Optimize => 370.0, Sheet::Player => 212.0, Sheet::Server(_) => 306.0, Sheet::Remove(_) => 206.0, Sheet::Needs(..) => 284.0, Sheet::Loader(..) => 256.0 };
+        let pw = match s { Sheet::Console(..) => 640.0, Sheet::New | Sheet::Versions | Sheet::Settings | Sheet::Accounts | Sheet::Import | Sheet::Report | Sheet::Earlier | Sheet::Changes | Sheet::List(_) | Sheet::Version(_) | Sheet::Hunt | Sheet::Recap => 540.0, _ => 480.0f32 }.min(w - 40.0);
         let p = r((w - pw) / 2.0, (h - ph) / 2.0 + 12.0 * (1.0 - a), pw, ph);
         u.panel(p, 28.0);
         let (x, iw) = (p.x + 24.0, pw - 48.0);
@@ -1786,13 +1871,13 @@ impl App {
             Sheet::Server(None) => "Add a server",
             Sheet::Server(Some(_)) => "Edit server",
             Sheet::Remove(_) => "Delete this instance?",
-            Sheet::SignInPrompt(..) => "Sign in to play Minecraft",
+            Sheet::Needs(..) => "Sign in to use this",
             Sheet::Loader(..) => "Add a mod loader?",
             Sheet::Earlier => "Earlier mod setups",
             Sheet::Changes => "What's new",
             Sheet::List(None) => "New list",
             Sheet::List(Some(_)) => "Change this list",
-            Sheet::Version(_) => "Change Minecraft version",
+            Sheet::Version(_) | Sheet::Versions => "Change Minecraft version",
             Sheet::Hunt => "Find the broken mod",
             Sheet::Recap => "Your time in Minecraft",
         };
@@ -1812,6 +1897,7 @@ impl App {
             Sheet::Earlier => self.earlier_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Changes => self.changes_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::List(at) => self.list_sheet(u, x, p.y + 72.0, iw, foot, at),
+            Sheet::Versions => self.versions_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Version(to) => self.version_sheet(u, x, p.y + 72.0, iw, foot, &to),
             Sheet::Hunt => self.hunt_sheet(u, x, p.y + 72.0, iw, foot),
             Sheet::Recap => self.recap_sheet(u, g, x, p.y + 72.0, iw, foot),
@@ -1887,22 +1973,25 @@ impl App {
                     }
                 }
             }
-            Sheet::SignInPrompt(inst_id, join) => {
-                // Horizon has no demo, so there is nothing to offer without an owner.
-                let demo = self.store.instances.iter().any(|i| i.id == inst_id && i.loader != Loader::Horizon);
-                let words = if demo { "You aren't signed in yet. You must sign in with a legitimate Microsoft account that owns Minecraft to play the full game, or you can play in Minecraft's official Demo Mode." } else { "Horizon has no demo mode. Sign in with the Microsoft account that owns Minecraft to play it." };
-                u.block(words, x, p.y + 72.0, iw, 15.0, false, t.soft);
-                let half = if demo { (iw - 8.0) / 2.0 } else { iw };
-                if u.button("prompt signin", r(x, foot, half, 48.0), Kind::Primary, None, "Sign in", "", true) {
+            Sheet::Needs(what, play) => {
+                let play = play.filter(|p| self.store.instances.iter().any(|i| i.id == p.0 && has_demo(&i.version))).or_else(|| Some((self.demo_instance()?, None)));
+                let words = format!("{what} needs a Microsoft account that owns Minecraft. {}", if play.is_some() { "Sign in, or try Minecraft's free demo, which has limits." } else { "Sign in to use it." });
+                u.block(&words, x, p.y + 72.0, iw, 15.0, false, t.soft);
+                let half = if play.is_some() { (iw - 8.0) / 2.0 } else { iw };
+                if u.button("not now", r(x, foot, iw, 48.0), Kind::Ghost, None, "Not now", "", true) {
+                    self.sheet = None;
+                }
+                let up = foot - 56.0;
+                if u.button("prompt signin", r(x, up, half, 48.0), Kind::Primary, None, "Sign in with Microsoft", "", true) {
                     self.sheet = None;
                     self.open(Sheet::Accounts);
                     if !crate::config::MICROSOFT_APP.is_empty() {
                         self.sign_in();
                     }
                 }
-                if demo && u.button("prompt demo", r(x + half + 8.0, foot, half, 48.0), Kind::Quiet, None, "Play Demo Mode", "", true) {
+                if let Some((to, join)) = play && u.button("prompt demo", r(x + half + 8.0, up, half, 48.0), Kind::Quiet, None, "Try the demo", "", true) {
                     self.sheet = None;
-                    self.start_confirmed(&inst_id, join);
+                    self.start_confirmed(&to, join, true);
                 }
             }
         }
@@ -1910,25 +1999,29 @@ impl App {
             self.sheet = None;
         }
     }
-    /// A button that opens a list. Gives the newly chosen place in it.
-    fn dropdown(&mut self, u: &mut Ui, key: &str, b: Rect, name: &str, items: &[String], at: usize) -> Option<usize> {
+    /// A box that shows a choice and opens where to make another.
+    fn opens(&mut self, u: &mut Ui, key: &str, b: Rect, name: &str, words: &str) -> bool {
         let (k, t) = (id(key), u.theme);
         let (hover, _, chosen) = u.hit(k, b);
         u.fill(b, 13.0, if hover { t.hover } else { t.sunk });
-        let words = items.get(at).cloned().unwrap_or_default();
-        u.text(&words, b.x + 14.0, b.y + (b.h - 19.0) / 2.0, b.w - 46.0, 15.0, true, t.ink);
+        u.text(words, b.x + 14.0, b.y + (b.h - 19.0) / 2.0, b.w - 46.0, 15.0, true, t.ink);
         u.icon("down", b.x + b.w - 30.0, b.y + (b.h - 18.0) / 2.0, 18.0, t.soft);
         u.named(k, &format!("{name}: {words}"));
         u.focus_ring(k, b, 13.0);
-        if chosen && !items.is_empty() {
-            self.menu = Some(Menu { key: k, from: b, items: items.to_vec(), at, fresh: true });
+        chosen
+    }
+    /// A button that opens a list. Gives the newly chosen place in it.
+    fn dropdown(&mut self, u: &mut Ui, key: &str, b: Rect, name: &str, items: &[String], at: usize) -> Option<usize> {
+        let k = id(key);
+        if self.opens(u, key, b, name, items.get(at).map_or("", |i| i)) && !items.is_empty() {
+            self.menu = Some(Menu { key: k, from: b, items: items.to_vec(), at, fresh: true, locked: usize::MAX });
         }
         self.picked.take_if(|p| p.0 == k).map(|p| p.1)
     }
     fn menu(&mut self, u: &mut Ui) {
         let Some(m) = &mut self.menu else { return };
         let fresh = std::mem::replace(&mut m.fresh, false);
-        (u.alpha, u.live) = (1.0, true);
+        (u.alpha, u.live) = (1.0, !fresh);
         let t = u.theme;
         const ROW: f32 = 38.0;
         let (below, above) = (u.size[1] - m.from.y - m.from.h - 20.0, m.from.y - 20.0);
@@ -1942,7 +2035,7 @@ impl App {
         u.panel(p, 17.0);
         u.over = true;
         let view = r(p.x + 6.0, p.y + 6.0, p.w - 12.0, p.h - 12.0);
-        let (key, items, at) = (m.key, m.items.clone(), m.at);
+        let (key, items, at, locked) = (m.key, m.items.clone(), m.at, m.locked);
         if fresh {
             let target = if at < items.len() { (at as f32 - 2.0).max(0.0) * ROW } else { 0.0 };
             u.scroll_to("menu", target);
@@ -1960,8 +2053,11 @@ impl App {
             }
             u.text(i, b.x + 12.0, b.y + 10.0, b.w - 44.0, 15.0, n == at, t.ink);
             if n == at {
-                u.icon("check", b.x + b.w - 28.0, b.y + 10.0, 18.0, t.leaf);
+                u.icon("check", b.x + b.w - 28.0, b.y + 10.0, 18.0, t.leaf_ink);
                 u.state(k, true);
+            } else if n >= locked {
+                u.icon("lock", b.x + b.w - 27.0, b.y + 11.0, 16.0, t.soft);
+                u.named(k, &format!("{i}. {LOCKED}"));
             }
             u.focus_ring(k, b.grow(-3.0), 10.0);
             if chosen {
@@ -2004,6 +2100,13 @@ impl App {
             "find" => self.browse.text.set(b),
             "update" => if let Some(n) = self.newer.clone() { self.update_now(n) },
             "borderless" => self.store.settings.borderless = b != "off",
+            "rest" => self.store.settings.optimize = b != "off",
+            "accent" => {
+                self.store.settings.accent = b.into();
+                if let Some(c) = crate::ui::colour(b) {
+                    self.accent.set(c);
+                }
+            }
             "button" => self.window_button = b.parse().unwrap_or(0),
             "remember" => self.remember_window(),
             "packs" => self.kind(crate::modrinth::Kind::ModPack),
@@ -2017,7 +2120,10 @@ impl App {
                 }
             }
             "new" => self.open(Sheet::New),
-            "loader" => self.loader = Loader::ALL[b.parse::<usize>().unwrap_or(0) % 5],
+            "loader" => self.loader = Loader::ALL[b.parse::<usize>().unwrap_or(0) % Loader::ALL.len()],
+            "versions" => self.open(Sheet::Versions),
+            "group" => self.fresh.kind = b.parse().unwrap_or(0),
+            "seek" => self.fresh.find.set(b),
             "import" => self.open(Sheet::Import),
             "optimize" => if b == "go" { self.optimize() } else if b == "undo" { self.unoptimize() } else { self.open(Sheet::Optimize) },
             "report" => self.report(None),
@@ -2034,7 +2140,7 @@ impl App {
             "wear" => { if let Some(k) = self.skins.get(b.parse::<usize>().unwrap_or(0)).map(|s| s.key.clone()) { self.wear(&k, None) } }
             "bring" => self.bring(b.into()),
             "pick" => self.select(b),
-            "menu" => self.menu = Some(Menu { key: 1, from: r(500.0, 200.0, 240.0, 42.0), items: (1..40).map(|n| format!("Item {n}")).collect(), at: 4, fresh: true }),
+            "menu" => self.menu = Some(Menu { key: 1, from: r(500.0, 200.0, 240.0, 42.0), items: (1..40).map(|n| format!("Item {n}")).collect(), at: 4, fresh: true, locked: usize::MAX }),
             "text" => self.store.settings.text_size = b.into(),
             "asked" => {
                 let (id, join) = b.split_once(' ').map_or((b, None), |(i, j)| (i, Some(j.to_string())));
@@ -2044,7 +2150,8 @@ impl App {
             "realms" => self.realms = vec![Realm { id: 1, name: "Our Realm".into(), owner: "alex".into(), open: true, expired: false, version: "26.4.1".into() }],
             "earlier" => self.open(Sheet::Earlier),
             "hunt" => self.open(Sheet::Hunt),
-            "demo" => self.start_confirmed(&self.store.settings.selected.clone(), None),
+            "demo" => self.start_confirmed(&self.store.settings.selected.clone(), None, true),
+            "needs" => { self.may(b); }
             "logs" => match self.launch.clone() {
                 Some(l) => self.watch(self.playing.clone(), Watch::Game(l, self.playing_id.clone(), self.launch_started)),
                 None => if let Some((name, job)) = self.jobs.first() { self.watch(name, Watch::Job(job)) },

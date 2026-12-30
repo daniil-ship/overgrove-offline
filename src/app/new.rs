@@ -3,16 +3,139 @@ use super::*;
 
 #[derive(Default)]
 pub struct New {
-    kind: usize,
+    pub(super) kind: usize,
+    pub(super) find: Field,
     /// Which loader versions belong to what is chosen, and which of them.
     of: Option<(String, Loader)>,
     loaders: HashMap<(String, Loader), Result<Vec<LoaderVersion>, String>>,
     at: usize,
+    /// The Minecraft versions Horizon has builds of, and which of them.
+    horizon: Option<Result<Vec<String>, String>>,
+    horizon_asked: bool,
+    horizon_at: usize,
     found: Option<Vec<Found>>,
 }
-const KINDS: [(&str, &str); 4] = [("release", "Releases"), ("snapshot", "Snapshots"), ("old_beta", "Beta"), ("old_alpha", "Alpha")];
+impl New {
+    /// Opens on the kind of version `id` is.
+    pub(super) fn show(&mut self, id: &str, all: &Option<Result<Vec<VersionInfo>, String>>) {
+        let kind = all.iter().flatten().flatten().find(|v| v.id == id).map_or("release", |v| v.kind);
+        self.kind = KINDS.iter().position(|k| k.0 == kind).unwrap_or(0);
+    }
+}
+pub(super) fn loader_names(loader: Loader, all: &[LoaderVersion]) -> Vec<String> {
+    let first = if loader == Loader::Horizon { "Newest build" } else { "Newest stable" };
+    let name = |v: &LoaderVersion| match &*v.id {
+        "nightly" => "nightly, made again every night".to_string(),
+        id if v.stable => id.to_string(),
+        id => format!("{id} (test version)"),
+    };
+    std::iter::once(first.to_string()).chain(all.iter().map(name)).collect()
+}
 
 impl App {
+    pub(super) fn ask_versions(&mut self) {
+        if !matches!(self.versions, Some(Ok(_))) {
+            self.versions = None;
+            let root = self.store.root.clone();
+            self.background(move || News::Versions(versions(&root)));
+        }
+    }
+    /// The Minecraft versions Horizon can be, asked for the first time they are needed.
+    pub(super) fn horizon_list(&mut self) -> Option<Result<Vec<String>, String>> {
+        if !std::mem::replace(&mut self.fresh.horizon_asked, true) {
+            let root = self.store.root.clone();
+            self.later(move || overgrove_core::horizon_versions(&root), |a, l| a.fresh.horizon = Some(l));
+        }
+        self.fresh.horizon.clone()
+    }
+    /// Which version of the loader goes with this Minecraft. False when there is none.
+    fn loader_box(&mut self, u: &mut Ui, b: Rect, mc: String) -> bool {
+        let t = u.theme;
+        let key = (mc, self.loader);
+        if self.fresh.of.as_ref() != Some(&key) {
+            (self.fresh.of, self.fresh.at) = (Some(key.clone()), 0);
+            if !self.fresh.loaders.contains_key(&key) {
+                let root = self.store.root.clone();
+                self.later(move || { let v = loader_versions(&root, key.1, &key.0); (key, v) }, |a, (k, v)| { a.fresh.loaders.insert(k, v); });
+            }
+        }
+        let got = self.fresh.of.as_ref().and_then(|k| self.fresh.loaders.get(k)).cloned();
+        if let Some(Ok(l)) = got.as_ref().filter(|l| l.as_ref().is_ok_and(|l| !l.is_empty())) {
+            if let Some(n) = self.dropdown(u, "loader version", b, "Loader version", &loader_names(self.loader, l), self.fresh.at) {
+                self.fresh.at = n;
+            }
+            return true;
+        }
+        let none = matches!(got, Some(Ok(_)));
+        let name = self.loader.label();
+        u.fill(b, 13.0, t.sunk);
+        let words = match got { None => format!("Checking {name}'s versions"), Some(Err(_)) => format!("Couldn't check {name}'s versions"), _ => format!("{name} isn't made for this version") };
+        u.text(&words, b.x + 14.0, b.y + 12.0, b.w - 20.0, 15.0, false, if none { t.bad } else { t.soft });
+        !none
+    }
+    /// Every version of Minecraft, by kind or by name, down to `bottom`. Answers with the one that was clicked.
+    pub(super) fn version_list(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, bottom: f32, now: Option<&str>) -> Option<String> {
+        let t = u.theme;
+        let mut picked = None;
+        let half = (iw - 8.0) / 2.0;
+        let kinds: Vec<String> = KINDS.iter().map(|k| k.1.to_string()).collect();
+        if let Some(n) = self.dropdown(u, "version kind", r(x, y, half, 42.0), "Kind of version", &kinds, self.fresh.kind) {
+            self.fresh.kind = n;
+            self.fresh.find.set("");
+            u.scroll_to("versions", 0.0);
+        }
+        let was = self.fresh.find.text.clone();
+        u.field("find version", r(x + half + 8.0, y, half, 42.0), &mut self.fresh.find, "Search all versions", Some("search"));
+        if self.fresh.find.text != was {
+            u.scroll_to("versions", 0.0);
+        }
+        let view = r(x - 6.0, y + 52.0, iw + 12.0, bottom - y - 52.0);
+        match &self.versions {
+            None => u.text("Asking Mojang for the list of versions", x, view.y + 8.0, iw, 15.0, false, t.soft),
+            Some(Err(e)) => {
+                let e = e.clone();
+                let eh = u.block(&e, x, view.y + 8.0, iw, 15.0, false, t.bad);
+                if u.button("again", r(x, view.y + 20.0 + eh, 104.0, 42.0), Kind::Quiet, None, "Try again", "", true) {
+                    self.ask_versions();
+                }
+            }
+            Some(Ok(all)) => {
+                let find = self.fresh.find.text.trim().to_lowercase();
+                let v: Vec<&VersionInfo> = all.iter().filter(|v| if find.is_empty() { v.kind == KINDS[self.fresh.kind].0 } else { v.id.to_lowercase().contains(&find) }).collect();
+                if v.is_empty() {
+                    u.text("No version has that in its name.", x, view.y + 8.0, iw, 15.0, false, t.soft);
+                }
+                let off = u.scroll("versions", view, v.len() as f32 * 42.0);
+                u.clip_to(Some(view));
+                for (n, v) in v.iter().enumerate().skip((off / 42.0).max(0.0) as usize).take((view.h / 42.0) as usize + 2) {
+                    let b = r(view.x, view.y + n as f32 * 42.0 - off, view.w - 10.0, 42.0);
+                    let k = id(&v.id) ^ 21;
+                    let (hover, _, chosen) = u.hit(k, b);
+                    let on = now == Some(&*v.id);
+                    if on || hover {
+                        u.fill(b, 13.0, t.sunk);
+                    }
+                    u.text(&v.id, b.x + 14.0, b.y + 12.0, b.w - 180.0, 15.0, on, t.ink);
+                    // While searching, the kinds are mixed.
+                    if !find.is_empty() {
+                        let kind = KINDS.iter().find(|k| k.0 == v.kind).map_or("", |k| k.1);
+                        let kw = u.measure(kind, 13.0, false);
+                        u.text(kind, b.x + b.w - 44.0 - kw, b.y + 13.0, 120.0, 13.0, false, t.soft);
+                    }
+                    if on {
+                        u.icon("check", b.x + b.w - 34.0, b.y + 12.0, 18.0, t.leaf_ink);
+                    }
+                    u.state(k, on);
+                    u.focus_ring(k, b.grow(-3.0), 10.0);
+                    if chosen {
+                        picked = Some(v.id.clone());
+                    }
+                }
+                u.clip_to(None);
+            }
+        }
+        picked
+    }
     pub(super) fn new_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, foot: f32) {
         let t = u.theme;
         let bw = u.button_width("Bring one in", true, false);
@@ -34,87 +157,41 @@ impl App {
             }
             bx += bw + 4.0;
         }
-        let body_y = by + 48.0;
+        let mut y = by + 48.0;
         if self.loader == Loader::Horizon {
-            let box_r = r(x, body_y + 4.0, iw, 132.0);
-            u.fill(box_r, 16.0, t.sunk);
-            u.text("Horizon (Rust Minecraft 26.4.1)", x + 16.0, body_y + 18.0, iw - 32.0, 16.0, true, t.ink);
-            u.block("Open-source Rust rewrite of Minecraft: Java Edition (LGPL-3.0). Overgrove downloads the official Windows nightly from github.com/horizon-rust/horizon, and Browse automatically switches to the Horizon mod library.", x + 16.0, body_y + 44.0, iw - 32.0, 14.0, false, t.soft);
-            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, "Create Horizon", "", true) {
+            y += u.block("Horizon is Minecraft: Java Edition written again in Rust, open source (LGPL-3.0). Overgrove gets its official Windows builds from github.com/horizon-rust/horizon. The newest build also joins servers from 1.20.2 on.", x, y + 4.0, iw, 14.0, false, t.soft) + 18.0;
+            let half = (iw - 8.0) / 2.0;
+            u.text("Minecraft version", x, y, half, 13.0, false, t.soft);
+            u.text("Build", x + half + 8.0, y, half, 13.0, false, t.soft);
+            let all = match self.horizon_list() {
+                None => { u.text("Asking which versions there are", x, y + 34.0, iw, 15.0, false, t.soft); vec![] }
+                Some(Err(e)) => { u.block(&e, x, y + 30.0, iw, 15.0, false, t.bad); vec![] }
+                Some(Ok(all)) => all,
+            };
+            let mc = all.get(self.fresh.horizon_at).cloned();
+            if let Some(mc) = &mc {
+                if let Some(n) = self.dropdown(u, "horizon version", r(x, y + 22.0, half, 44.0), "Minecraft version", &all, self.fresh.horizon_at) {
+                    self.fresh.horizon_at = n;
+                }
+                self.loader_box(u, r(x + half + 8.0, y + 22.0, half, 44.0), mc.clone());
+                if self.fresh.horizon_at > 0 {
+                    u.block("Builds of an older Minecraft prepare its files on the first start. That takes one or two minutes, once.", x, y + 80.0, iw, 14.0, false, t.soft);
+                }
+            }
+            let label = mc.as_ref().map_or("Create Horizon".into(), |v| format!("Create Horizon {v}"));
+            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, "", mc.is_some()) {
                 self.create();
             }
             return;
         }
-        let kinds: Vec<String> = KINDS.iter().map(|k| k.1.to_string()).collect();
-        let half = (iw - 8.0) / 2.0;
-        if let Some(n) = self.dropdown(u, "version kind", r(x, body_y, if self.loader == Loader::Vanilla { iw } else { half }, 42.0), "Kind of version", &kinds, self.fresh.kind) {
-            self.fresh.kind = n;
-            u.scroll_to("versions", 0.0);
-        }
         let mut fits = true;
-        if self.loader != Loader::Vanilla {
-            let b = r(x + half + 8.0, body_y, half, 42.0);
-            if let Some(v) = self.version.clone() {
-                let key = (v, self.loader);
-                if self.fresh.of.as_ref() != Some(&key) {
-                    (self.fresh.of, self.fresh.at) = (Some(key.clone()), 0);
-                    if !self.fresh.loaders.contains_key(&key) {
-                        let root = self.store.root.clone();
-                        self.later(move || { let v = loader_versions(&root, key.1, &key.0); (key, v) }, |a, (k, v)| { a.fresh.loaders.insert(k, v); });
-                    }
-                }
-            }
-            let got = self.fresh.of.as_ref().and_then(|k| self.fresh.loaders.get(k)).cloned();
-            match got {
-                Some(Ok(l)) if !l.is_empty() => {
-                    let names: Vec<String> = std::iter::once("Newest stable".to_string()).chain(l.iter().map(|v| if v.stable { v.id.clone() } else { format!("{} (test version)", v.id) })).collect();
-                    if let Some(n) = self.dropdown(u, "loader version", b, "Loader version", &names, self.fresh.at) {
-                        self.fresh.at = n;
-                    }
-                }
-                got => {
-                    u.fill(b, 13.0, t.sunk);
-                    let words = match &got { None => "Checking", Some(Err(_)) => "Couldn't check", _ => { fits = false; "Not for this version yet" } };
-                    u.text(words, b.x + 14.0, b.y + 12.0, b.w - 20.0, 15.0, false, if fits { t.soft } else { t.bad });
-                }
-            }
+        if let (true, Some(mc)) = (self.loader != Loader::Vanilla, self.version.clone()) {
+            fits = self.loader_box(u, r(x, y, iw, 42.0), mc);
+            y += 50.0;
         }
-        let view = r(x - 6.0, body_y + 52.0, iw + 12.0, foot - body_y - 68.0);
-        match &self.versions {
-            None => u.text("Asking Mojang for the list of versions", x, view.y + 8.0, iw, 15.0, false, t.soft),
-            Some(Err(e)) => {
-                let e = e.clone();
-                let eh = u.block(&e, x, view.y + 8.0, iw, 15.0, false, t.bad);
-                if u.button("again", r(x, view.y + 20.0 + eh, 104.0, 42.0), Kind::Quiet, None, "Try again", "", true) {
-                    self.versions = None;
-                    let root = self.store.root.clone();
-                    self.background(move || News::Versions(versions(&root)));
-                }
-            }
-            Some(Ok(v)) => {
-                let v: Vec<String> = v.iter().filter(|v| v.kind == KINDS[self.fresh.kind].0).map(|v| v.id.clone()).collect();
-                let off = u.scroll("versions", view, v.len() as f32 * 42.0);
-                u.clip_to(Some(view));
-                for (n, v) in v.iter().enumerate().skip((off / 42.0).max(0.0) as usize).take((view.h / 42.0) as usize + 2) {
-                    let b = r(view.x, view.y + n as f32 * 42.0 - off, view.w - 10.0, 42.0);
-                    let k = id(v) ^ 21;
-                    let (hover, _, chosen) = u.hit(k, b);
-                    let on = self.version.as_ref() == Some(v);
-                    if on || hover {
-                        u.fill(b, 13.0, t.sunk);
-                    }
-                    u.text(v, b.x + 14.0, b.y + 12.0, b.w - 50.0, 15.0, on, t.ink);
-                    if on {
-                        u.icon("check", b.x + b.w - 34.0, b.y + 12.0, 18.0, t.leaf);
-                    }
-                    u.state(k, on);
-                    u.focus_ring(k, b.grow(-3.0), 10.0);
-                    if chosen {
-                        self.version = Some(v.clone());
-                    }
-                }
-                u.clip_to(None);
-            }
+        let now = self.version.clone();
+        if let Some(v) = self.version_list(u, x, y, iw, foot - 16.0, now.as_deref()) {
+            self.version = Some(v);
         }
         let ready = matches!(self.versions, Some(Ok(_))) && self.version.is_some() && fits;
         let label = self.version.as_ref().map_or("Create".into(), |v| format!("Create {v}"));
@@ -123,12 +200,12 @@ impl App {
         }
     }
     pub(super) fn create(&mut self) {
-        let v = if self.loader == Loader::Horizon {
-            "26.4.1".to_string()
+        let mc = if self.loader == Loader::Horizon {
+            self.fresh.horizon.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.get(self.fresh.horizon_at)).cloned()
         } else {
-            let Some(v) = self.version.clone() else { return };
-            v
+            self.version.clone()
         };
+        let Some(v) = mc else { return };
         let typed = self.name.text.trim().to_string();
         let biome = self.free_biome();
         let name = if !typed.is_empty() {
@@ -143,7 +220,7 @@ impl App {
         match self.store.create(&name, &v, self.loader) {
             Ok(mut i) => {
                 i.biome = biome;
-                if self.fresh.at > 0 {
+                if self.fresh.at > 0 && self.fresh.of == Some((v, self.loader)) {
                     i.loader_version = self.fresh.of.as_ref().and_then(|k| self.fresh.loaders.get(k)).and_then(|l| l.as_ref().ok()).and_then(|l| l.get(self.fresh.at - 1)).map(|l| l.id.clone());
                 }
                 if let Err(e) = self.store.save_instance(&i) {

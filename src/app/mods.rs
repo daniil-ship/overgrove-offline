@@ -225,7 +225,7 @@ impl App {
             }
             u.fill(r(b.x + 12.0, b.y + 11.0, 22.0, 22.0), 7.0, if on { t.leaf } else { t.hover });
             if on {
-                u.icon("check", b.x + 15.0, b.y + 14.0, 16.0, t.panel);
+                u.icon("check", b.x + 15.0, b.y + 14.0, 16.0, t.on_leaf);
             }
             u.text(&i.title, b.x + 46.0, b.y + 12.0, b.w - 60.0, 15.0, on, t.ink);
             u.state(k, on);
@@ -258,6 +258,13 @@ impl App {
     }
 
     /* ---------- another Minecraft ---------- */
+    /// Every version there is, to change this instance to.
+    pub(super) fn versions_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, foot: f32) {
+        let Some(now) = self.current().map(|i| i.version.clone()) else { return };
+        if let Some(to) = self.version_list(u, x, y, iw, foot + 48.0, Some(&now)).filter(|v| *v != now) {
+            self.open(Sheet::Version(to));
+        }
+    }
     pub(super) fn version_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, foot: f32, to: &str) {
         let t = u.theme;
         let Some(i) = self.current().cloned() else { return };

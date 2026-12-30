@@ -367,7 +367,7 @@ impl Shared {
                 fs::write(place.game.join("options.txt"), self.o.join("\n") + "\n").map_err(|e| format!("The settings could not be saved: {e}"))?;
             }
             if self.l == Loader::Horizon && !self.h.is_empty() {
-                let index = crate::horizon_mods::fetch_index(place.root())?;
+                let index = crate::horizon_mods::fetch_index(&place)?;
                 for h in &self.h {
                     let id = h.trim_start_matches('-');
                     if !index.iter().any(|p| p.id == id) {

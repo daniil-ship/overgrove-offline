@@ -24,6 +24,8 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub(crate) mod horizon;
+
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
@@ -352,6 +354,8 @@ struct Ready {
     env: Vec<(String, String)>,
     /// Handed to the game on its standard input.
     stdin: Option<String>,
+    /// Handed over in this file instead, for games that can't read it there.
+    session_file: Option<PathBuf>,
     game_dir: PathBuf,
     log: PathBuf,
 }
@@ -588,7 +592,8 @@ fn find_horizon_exe(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn latest_cached_horizon(base: &Path) -> Option<PathBuf> {
+/// The newest build here that is this Minecraft.
+fn latest_cached_horizon(base: &Path, mc: &str) -> Option<PathBuf> {
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(base)
         .into_iter()
         .flatten()
@@ -597,24 +602,33 @@ fn latest_cached_horizon(base: &Path) -> Option<PathBuf> {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
-    dirs.into_iter().find_map(|(_, d)| find_horizon_exe(&d))
+    dirs.into_iter().filter_map(|(_, d)| find_horizon_exe(&d)).find(|e| horizon::built_for(e).as_deref() == Some(mc))
+}
+fn cached_horizon(base: &Path, i: &Instance) -> Option<PathBuf> {
+    match i.loader_version.as_deref().filter(|t| *t != horizon::NIGHTLY && check_id(t).is_ok()) {
+        Some(tag) => find_horizon_exe(&base.join(tag)),
+        None => latest_cached_horizon(base, &i.version),
+    }
 }
 
-/// The mod and shader APIs the newest Horizon here takes, from its own mouth. Before the first download, today's.
-pub fn horizon_apis(root: &Path) -> [Vec<String>; 2] {
-    let client = latest_cached_horizon(&root.join("horizon")).map(|e| e.with_file_name("horizon-client.exe")).filter(|e| e.is_file());
+/// The mod and shader APIs this instance's Horizon takes, from its own mouth. Before the first download, today's, which the old ones take too.
+pub fn horizon_apis(root: &Path, i: Option<&Instance>) -> [Vec<String>; 2] {
+    let client = i.and_then(|i| cached_horizon(&root.join("horizon"), i)).filter(|e| !horizon::is_old(e)).map(|e| e.with_file_name("horizon-client.exe")).filter(|e| e.is_file());
     let said = client.and_then(|e| Command::new(e).arg("--launch-api").stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output().ok()).and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
     ["mod", "shader"].map(|kind| {
         let list: Vec<String> = said.iter().flat_map(|v| v["content"][kind]["api"].as_array()).flatten().filter_map(|a| a.as_str().map(String::from)).collect();
         if list.is_empty() { vec!["0.2".into()] } else { list }
     })
 }
-/// Removes builds of Horizon that a newer one has replaced: 300 MB each. The one before it stays as a spare.
+/// Removes builds of Horizon that a newer one has replaced: 300 MB each. The one before it stays as a spare,
+/// and so does every build an instance has chosen.
 fn tidy_horizon(base: &Path, runs: &Path) {
     let mut old: Vec<PathBuf> = fs::read_dir(base).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir() && !runs.starts_with(p) && p.file_name().is_some_and(|n| n != "resources")).collect();
-    // Their names are the times they were made.
+    // The chosen ones are named after their tag, the nightly ones after the time they were made.
+    let tagged = |p: &PathBuf| p.extension().is_none_or(|x| x != "old" && x != "part") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(['v', 'n']));
+    old.retain(|p| !tagged(p) || base.parent().is_some_and(|root| !horizon::chosen(root, p)));
     old.sort();
-    let spare = old.iter().rposition(|p| p.extension().is_none() && find_horizon_exe(p).is_some());
+    let spare = old.iter().rposition(|p| !tagged(p) && p.extension().is_none() && find_horizon_exe(p).is_some());
     for (n, p) in old.iter().enumerate() {
         if Some(n) == spare || p.extension().is_some_and(|x| x == "part") {
             continue;
@@ -628,6 +642,7 @@ fn tidy_horizon(base: &Path, runs: &Path) {
 }
 
 /// The sign-in as Horizon reads it from standard input, so the token never touches the disk.
+/// Builds before its launch API want it in a file: see `Ready::session_file`.
 fn horizon_session(who: &Player) -> Option<String> {
     let Player::Account { name, uuid, token, .. } = who else { return None };
     Some(serde_json::json!({"name": name, "uuid": uuid, "access_token": token, "user_type": "msa"}).to_string())
@@ -635,9 +650,9 @@ fn horizon_session(who: &Player) -> Option<String> {
 
 fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, join: Option<&str>) -> Result<Ready, String> {
     check_id(&instance.id)?;
-    // Horizon has no demo: without a session it plays the whole game.
-    if matches!(who, Player::Demo) {
-        return Err("Horizon has no demo mode. Sign in with the Microsoft account that owns Minecraft to play it.".into());
+    // Horizon has no demo: without a session it plays the whole game. So only an owner's own account starts it.
+    if !matches!(who, Player::Account { .. }) {
+        return Err("Horizon needs a Microsoft account that owns Minecraft, and has no demo. Sign in and choose that account to play it.".into());
     }
     s.note("Checking Horizon client")?;
     let horizon_base = root.join("horizon");
@@ -660,10 +675,26 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         assets: Vec<GhAsset>,
     }
 
-    let exe = match net::text("https://api.github.com/repos/horizon-rust/horizon/releases/tags/nightly")
-        .and_then(|body| serde_json::from_str::<GhRelease>(&body).map_err(|e| e.to_string()))
-    {
-        Ok(rel) => {
+    let have = cached_horizon(&horizon_base, instance);
+    let tag = match instance.loader_version.clone() {
+        Some(tag) => Ok(tag),
+        None => horizon::builds(root).and_then(|all| {
+            all.into_iter().find(|b| b.1 == instance.version).map(|b| b.0).ok_or_else(|| format!("Horizon has no build for Minecraft {}. Choose another version in Options.", instance.version))
+        }),
+    };
+    // Only the nightly build changes, so any other is asked for once.
+    let fixed = tag.as_ref().ok().filter(|t| *t != horizon::NIGHTLY).cloned();
+    if let Some(t) = &fixed {
+        check_id(t)?;
+    }
+    let here = fixed.as_ref().and_then(|t| find_horizon_exe(&horizon_base.join(t)));
+    let asked = || {
+        let body = net::text(&format!("https://api.github.com/repos/horizon-rust/horizon/releases/tags/{}", tag?))?;
+        serde_json::from_str::<GhRelease>(&body).map_err(|e| e.to_string())
+    };
+    let exe = match here.map_or_else(|| asked().map(Err), |e| Ok(Ok(e))) {
+        Ok(Ok(exe)) => exe,
+        Ok(Err(rel)) => {
             let asset = rel
                 .assets
                 .into_iter()
@@ -674,7 +705,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect();
-            let tag_dir = horizon_base.join(if tag_key.is_empty() { "nightly".into() } else { tag_key });
+            let tag_dir = horizon_base.join(fixed.unwrap_or(if tag_key.is_empty() { "nightly".into() } else { tag_key }));
             if let Some(found) = find_horizon_exe(&tag_dir) {
                 found
             } else {
@@ -726,21 +757,22 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                 find_horizon_exe(&tag_dir).ok_or("Horizon archive did not contain horizon.exe.")?
             }
         }
-        Err(err) => latest_cached_horizon(&horizon_base).ok_or_else(|| format!("Couldn't download Horizon: {err}"))?,
+        Err(err) => have.ok_or_else(|| format!("Couldn't download Horizon: {err}"))?,
     };
+    let old = horizon::is_old(&exe);
 
     let game_dir = store::game_dir(root, &instance.id);
     fs::create_dir_all(&game_dir).map_err(|e| format!("Couldn't create instance folder: {e}"))?;
-    let mut args = vec![
-        "--game-dir".into(),
-        game_dir.to_string_lossy().into_owned(),
-        "--home".into(),
-        game_dir.to_string_lossy().into_owned(),
-    ];
+    let place = game_dir.to_string_lossy().into_owned();
+    // The old ones play in the folder they are started in.
+    let mut args = if old { vec![] } else { vec!["--game-dir".into(), place.clone(), "--home".into(), place] };
 
     if let Some(horizon_dir) = exe.parent() {
         let prepare_exe = horizon_dir.join("horizon-prepare.exe");
-        if prepare_exe.is_file() {
+        if old {
+            let made = horizon::prepare_old(s, root, horizon_dir, &prepare_exe)?;
+            args.extend(["--resources".into(), made.to_string_lossy().into_owned()]);
+        } else if prepare_exe.is_file() {
             let api_out = Command::new(&prepare_exe)
                 .arg("--launch-api")
                 .creation_flags(CREATE_NO_WINDOW)
@@ -772,20 +804,9 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                 let mut all_jobs = vec![client];
                 let server_jar_path = root.join("versions").join(&pinned_mc).join("server.jar");
                 let mut has_server_jar = server_jar_path.is_file();
-                if !has_server_jar {
-                    if let Ok(raw_v) = fs::read(&version_json) {
-                        if let Ok(vj) = serde_json::from_slice::<serde_json::Value>(&raw_v) {
-                            if let Some(url) = vj["downloads"]["server"]["url"].as_str() {
-                                all_jobs.push(net::Job {
-                                    url: url.to_string(),
-                                    path: server_jar_path.clone(),
-                                    sha1: vj["downloads"]["server"]["sha1"].as_str().map(String::from),
-                                    size: vj["downloads"]["server"]["size"].as_u64().unwrap_or(0),
-                                });
-                                has_server_jar = true;
-                            }
-                        }
-                    }
+                if !has_server_jar && let Some(job) = fs::read(&version_json).ok().and_then(|raw| horizon::server_job(root, &pinned_mc, &raw)) {
+                    all_jobs.push(job);
+                    has_server_jar = true;
                 }
                 all_jobs.extend(version.libraries(root, &Env { features: vec![], os_version: windows_version() })?.jobs);
                 let component = version.java_version.as_ref().map_or("jre-legacy", |j| j.component.as_str());
@@ -860,7 +881,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         }
     }
 
-    if instance.fullscreen {
+    if instance.fullscreen && !old {
         args.push("--fullscreen".into());
     } else if let Some([w, h]) = instance.window {
         args.push("--width".into());
@@ -869,22 +890,27 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         args.push(h.to_string());
     }
     let session = horizon_session(who);
-    if session.is_some() {
+    // The old ones only read the sign-in from a file, which they delete at once. Overgrove makes sure of it.
+    let session_file = old.then(|| horizon_base.join(format!("session-{}-{}.json", std::process::id(), instance.id)));
+    if let Some(f) = &session_file {
+        args.extend(["--session-file".into(), f.to_string_lossy().into_owned()]);
+    } else if session.is_some() {
         args.push("--session-stdin".into());
     }
     if let Some(j) = join.map(str::trim).filter(|j| !j.is_empty()) {
         if let Some(world) = j.strip_prefix("world:").map(str::trim).filter(|w| !w.is_empty()) {
-            args.push("--quickPlaySingleplayer".into());
+            args.push(if old { "--world" } else { "--quickPlaySingleplayer" }.into());
             args.push(world.into());
         } else if j.starts_with("realm:") {
             return Err("Horizon can't join Realms. Choose another instance for it.".into());
         } else {
-            args.push("--quickPlayMultiplayer".into());
+            args.push(if old { "--server" } else { "--quickPlayMultiplayer" }.into());
             args.push(j.into());
         }
     }
     Ok(Ready {
         java: exe,
+        session_file,
         args,
         env: vec![("HORIZON_HOME".into(), game_dir.to_string_lossy().into_owned())],
         stdin: session,
@@ -1072,7 +1098,7 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
         args.extend(["--server".into(), host.into(), "--port".into(), port.unwrap_or(25565).to_string()]);
     }
 
-    Ok(Ready { java: custom.unwrap_or(mojang_java), args, env: Vec::new(), stdin: None, game_dir, log: store::log_path(root, &instance.id) })
+    Ok(Ready { java: custom.unwrap_or(mojang_java), args, env: Vec::new(), stdin: None, session_file: None, game_dir, log: store::log_path(root, &instance.id) })
 }
 
 /// The visible top-level window belonging to a process.
@@ -1194,11 +1220,25 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
     s.check()?;
     let out = fs::File::create(&ready.log).map_err(log_fail)?;
     let (output, input) = std::io::pipe().map_err(log_fail)?;
+    /// Gone whichever way this ends.
+    struct Gone(Option<PathBuf>);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            if let Some(f) = self.0.take() {
+                let _ = fs::remove_file(f);
+            }
+        }
+    }
+    let session = Gone(ready.session_file.clone());
+    if let (Some(f), Some(text)) = (&session.0, &ready.stdin) {
+        fs::write(f, text).map_err(|e| format!("Couldn't hand Horizon the sign-in: {e}"))?;
+    }
+    let mut session = Some(session);
     let mut child = Command::new(&ready.java)
         .args(&ready.args)
         .envs(ready.env)
         .current_dir(&ready.game_dir)
-        .stdin(if ready.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if ready.stdin.is_some() && ready.session_file.is_none() { Stdio::piped() } else { Stdio::null() })
         .stdout(input.try_clone().map_err(log_fail)?)
         .stderr(input)
         .creation_flags(CREATE_NO_WINDOW)
@@ -1231,9 +1271,10 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
         if !playing {
             if game_window(child.id()).is_some() {
                 playing = true;
+                session = None;
                 *lock(&s.playing_since) = Some(Instant::now());
                 s.set(Phase::Playing, "Playing", 1.0);
-                if let Some(base) = ready.java.ancestors().find(|p| p.file_name().is_some_and(|n| n == "horizon")).filter(|b| b.join("resources").is_dir()) {
+                if let Some(base) = ready.java.ancestors().find(|p| p.file_name().is_some_and(|n| n == "horizon")) {
                     tidy_horizon(base, &ready.java);
                 }
             } else {
@@ -1262,6 +1303,7 @@ fn play(s: &Shared, ready: Ready, who: &Player) -> Result<(), String> {
         s.played.store(since.take().map_or(0, |t| t.elapsed().as_secs()), Relaxed);
     }
     s.pid.store(0, Relaxed);
+    drop(session);
     // Let the last lines reach the log. Not forever: something the game started may hold the pipe.
     let _ = copied.recv_timeout(Duration::from_secs(2));
     let status = status.map_err(|e| format!("Lost track of the game: {e}"))?;
@@ -1311,11 +1353,19 @@ mod tests {
         }
         fs::create_dir_all(base.join("resources/26.4.1")).unwrap();
         fs::create_dir_all(base.join("2026-05.part")).unwrap();
+        // One an instance has chosen, and one no instance wants any more.
+        for d in ["v0.2.97", "v0.2.60"] {
+            fs::create_dir_all(base.join(d)).unwrap();
+            fs::write(base.join(d).join("horizon-client.exe"), "").unwrap();
+        }
+        let mine = base.with_file_name("instances").join("h");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("instance.json"), r#"{"id":"h","name":"h","version":"26.3","loader":"Horizon","loader_version":"v0.2.97"}"#).unwrap();
         // 01 is still open in another window.
         let open = fs::File::open(base.join("2026-01/x/horizon-client.exe")).unwrap();
         tidy_horizon(&base, &base.join("2026-04/x/horizon-client.exe"));
         let left = || { let mut l: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); l.sort(); l };
-        assert_eq!(left(), ["2026-01", "2026-03", "2026-04", "2026-05.part", "resources"]);
+        assert_eq!(left(), ["2026-01", "2026-03", "2026-04", "2026-05.part", "resources", "v0.2.97"]);
         assert!(base.join("2026-01/x/horizon-client.exe").exists());
         drop(open);
         fs::remove_dir_all(base.parent().unwrap()).unwrap();
@@ -1329,11 +1379,14 @@ mod tests {
         // Refused before anything is downloaded.
         let dir = std::env::temp_dir().join(format!("overgrove-horizon-{}", std::process::id()));
         let i: Instance = serde_json::from_value(serde_json::json!({"id":"h","name":"h","version":"26.4.1","loader":"Horizon"})).unwrap();
-        let l = Launch::start(dir.clone(), i, 2048, || Ok(Player::Demo), None, None);
-        while !matches!(l.status().phase, Phase::Failed(_)) {
-            thread::sleep(Duration::from_millis(5));
+        for offline in [false, true] {
+            let who = move || Ok(if offline { Player::Offline { name: "Alex".into(), uuid: "u".into(), proof: Proof(()) } } else { Player::Demo });
+            let l = Launch::start(dir.clone(), i.clone(), 2048, who, None, None);
+            while !matches!(l.status().phase, Phase::Failed(_)) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(matches!(l.status().phase, Phase::Failed(e) if e.contains("no demo")) && !dir.join("horizon").exists());
         }
-        assert!(matches!(l.status().phase, Phase::Failed(e) if e.contains("no demo")) && !dir.join("horizon").exists());
         let _ = fs::remove_dir_all(dir);
     }
 

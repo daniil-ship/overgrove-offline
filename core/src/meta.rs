@@ -1,6 +1,7 @@
 //! Mojang / Fabric / Quilt metadata: versions, rules, libraries, arguments.
 
 use crate::{
+    kinds,
     loaders::{self, Install},
     net::{self, Job},
     store::{Loader, check_id},
@@ -20,8 +21,8 @@ const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_
 pub struct VersionInfo {
     pub id: String,
     pub release: bool,
-    /// "release", "snapshot", "old_beta" or "old_alpha".
-    pub kind: String,
+    /// One of `KINDS`.
+    pub kind: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +61,9 @@ fn manifest(root: &Path) -> Result<Manifest, String> {
 
 /// Newest first.
 pub fn versions(root: &Path) -> Result<Vec<VersionInfo>, String> {
-    Ok(manifest(root)?.versions.into_iter().map(|v| VersionInfo { release: v.kind == "release", id: v.id, kind: v.kind }).collect())
+    let mut all = manifest(root)?.versions.into_iter().map(|v| VersionInfo { release: v.kind == "release", kind: kinds::kind_of(&v.id, &v.kind), id: v.id }).collect();
+    kinds::add_experiments(&mut all);
+    Ok(all)
 }
 
 pub(crate) fn jar_path(root: &Path, id: &str) -> PathBuf {
@@ -104,6 +107,9 @@ pub fn client_jar(root: &Path, version: Option<&str>, tick: &dyn Fn(f32)) -> Res
 fn vanilla(root: &Path, id: &str) -> Result<Version, String> {
     check_id(id)?;
     let path = root.join("meta/versions").join(format!("{id}.json"));
+    if let Some(json) = kinds::experiment(root, id) {
+        return parse(&json?, &path);
+    }
     match manifest(root) {
         Ok(m) => match m.versions.into_iter().find(|v| v.id == id) {
             Some(v) => cached_json(&v.url, &path, Some(&v.sha1)),

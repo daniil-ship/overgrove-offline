@@ -185,6 +185,28 @@ pub fn tidy() {
         }
     }
 }
+/// What Task Manager shows for Overgrove, in MB. Windows before 2023 doesn't say.
+pub fn footprint() -> f32 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        others: [usize; 9],
+        private_working_set: usize,
+        shared: u64,
+    }
+    windows::core::link!("kernel32.dll" "system" fn K32GetProcessMemoryInfo(process: HANDLE, to: *mut Counters, size: u32) -> i32);
+    let mut c = Counters { size: size_of::<Counters>() as u32, ..Default::default() };
+    let known = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.size) } != 0;
+    if known { c.private_working_set as f32 / 1048576.0 } else { f32::INFINITY }
+}
+pub fn on_battery() -> bool {
+    windows::core::link!("kernel32.dll" "system" fn GetSystemPowerStatus(to: *mut [u8; 12]) -> i32);
+    let mut s = [255; 12];
+    // The first byte: 0 without the mains, 1 with it.
+    unsafe { GetSystemPowerStatus(&mut s) != 0 && s[0] == 0 }
+}
 pub fn trim() {
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);

@@ -132,6 +132,8 @@ pub struct Settings {
     pub motion: bool,
     pub selected: String,
     pub skin: String,
+    /// Worn while no Microsoft account is chosen, so `skin` can wait there for its return.
+    pub offline_skin: String,
     pub servers: Vec<Server>,
     /// Show "Playing" in Discord.
     pub discord: bool,
@@ -154,6 +156,8 @@ pub struct Settings {
     pub discord_username: bool,
     pub discord_standby: bool,
     pub gpu_acceleration: bool,
+    /// Give memory back, slow down and stand still while nobody uses Overgrove.
+    pub optimize: bool,
     /// "tiny", "small", "normal", "large" or "huge"
     pub text_size: String,
     pub weather: bool,
@@ -174,6 +178,7 @@ impl Default for Settings {
             motion: true,
             selected: String::new(),
             skin: "entity/player/wide/steve".into(),
+            offline_skin: String::new(),
             servers: Vec::new(),
             discord: true,
             updates: true,
@@ -189,6 +194,7 @@ impl Default for Settings {
             discord_username: true,
             discord_standby: true,
             gpu_acceleration: true,
+            optimize: true,
             text_size: "normal".into(),
             weather: true,
             animals: true,
