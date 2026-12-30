@@ -1,4 +1,5 @@
 //! The interface layer: Direct2D shapes and DirectWrite text over the scene. Drawn and hit-tested in one pass.
+use crate::lang::{self, Lang};
 use crate::tex::Image;
 use std::collections::HashMap;
 use windows::{
@@ -178,6 +179,8 @@ pub struct Ui {
     pub clip: Option<Rect>,
     pub time: f32,
     pub moving: bool,
+    /// The language the words on screen are shown in.
+    pub lang: Lang,
 }
 
 pub fn id(s: &str) -> u64 {
@@ -241,6 +244,7 @@ impl Ui {
                 fonts: fonts(&dw)?, factory: factory.cast()?, ctx, dw, brush, layouts: HashMap::new(), icons: HashMap::new(), bitmaps: HashMap::new(), ease: HashMap::new(), photos: HashMap::new(), frame: 0, nodes: vec![], asked: vec![], typed: vec![],
                 theme: DAY, alpha: 1.0, live: true, size: [1280.0, 800.0], dt: 0.0, motion: true, mouse: [-1.0; 2], down: false, click: None, press: None, rpress: None, rdown: false, rclick: None, began: [-1.0; 2], rbegan: [-1.0; 2], wheel: 0.0, keys: vec![], focus: None, keyboard: false,
                 order: vec![], hand: false, beam: false, over: false, tip: None, clip: None, time: 0.0, moving: false,
+                lang: Lang::En,
             })
         }
     }
@@ -335,7 +339,7 @@ impl Ui {
     /// Says what the control just drawn is, when the words on it do not.
     pub fn named(&mut self, key: u64, name: &str) {
         if let Some(n) = self.nodes.iter_mut().rev().find(|n| n.key == key) {
-            (n.name, n.value) = (name.into(), "named".into());
+            (n.name, n.value) = (lang::tr(self.lang, name).into_owned(), "named".into());
         }
     }
     pub fn state(&mut self, key: u64, on: bool) {
@@ -431,27 +435,44 @@ impl Ui {
         }
     }
     pub fn measure(&mut self, s: &str, size: f32, bold: bool) -> f32 {
+        let s = lang::tr(self.lang, s);
+        self.measure_raw(&s, size, bold)
+    }
+    fn measure_raw(&mut self, s: &str, size: f32, bold: bool) -> f32 {
         self.layout(s, size, bold, 4000.0, 0).1
     }
     /// One line, cut with an ellipsis when it does not fit.
     pub fn text(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) {
+        let s = lang::tr(self.lang, s);
+        self.text_raw(&s, x, y, w, size, bold, c);
+    }
+    fn text_raw(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) {
         let (l, tw, th) = self.layout(s, size, bold, w, 0);
         self.read_out(s, r(x, y, tw.min(w), th));
         unsafe { self.ctx.DrawTextLayout(v2(x, y), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
     }
     /// Wraps, and returns its height.
     pub fn block(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) -> f32 {
+        let s = lang::tr(self.lang, s);
+        self.block_raw(&s, x, y, w, size, bold, c)
+    }
+    fn block_raw(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) -> f32 {
         let (l, tw, h) = self.layout(s, size, bold, w, 1);
         self.read_out(s, r(x, y, tw.min(w), h));
         unsafe { self.ctx.DrawTextLayout(v2(x, y), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
         h
     }
     pub fn block_height(&mut self, s: &str, w: f32, size: f32, bold: bool) -> f32 {
-        self.layout(s, size, bold, w, 1).2
+        let s = lang::tr(self.lang, s);
+        self.layout(&s, size, bold, w, 1).2
     }
     pub fn centred(&mut self, s: &str, a: Rect, size: f32, bold: bool, c: Rgba) {
-        let (w, h) = (self.measure(s, size, bold).min(a.w), self.layout(s, size, bold, a.w, 0).2);
-        self.text(s, a.x + (a.w - w) / 2.0, a.y + (a.h - h) / 2.0, a.w.min(w + 1.0), size, bold, c);
+        let s = lang::tr(self.lang, s);
+        self.centred_raw(&s, a, size, bold, c);
+    }
+    fn centred_raw(&mut self, s: &str, a: Rect, size: f32, bold: bool, c: Rgba) {
+        let (w, h) = (self.measure_raw(s, size, bold).min(a.w), self.layout(s, size, bold, a.w, 0).2);
+        self.text_raw(s, a.x + (a.w - w) / 2.0, a.y + (a.h - h) / 2.0, a.w.min(w + 1.0), size, bold, c);
     }
     pub fn icon(&mut self, n: &'static str, x: f32, y: f32, size: f32, c: Rgba) {
         let (path, filled) = icon_path(n);
@@ -561,7 +582,7 @@ impl Ui {
     /// A button that Windows itself presses. Here it is only named, and True when a screen reader presses it.
     pub fn outer(&mut self, name: &str, a: Rect) -> bool {
         let key = id(name) ^ 91;
-        self.nodes.push(Node { key, role: Role::Button, name: name.into(), value: "named".into(), on: None, at: a });
+        self.nodes.push(Node { key, role: Role::Button, name: lang::tr(self.lang, name).into_owned(), value: "named".into(), on: None, at: a });
         self.asked.contains(&key)
     }
     pub fn focus_ring(&self, key: u64, a: Rect, radius: f32) {
@@ -570,7 +591,7 @@ impl Ui {
         }
     }
     pub fn tip(&mut self, a: Rect, s: &str) {
-        self.tip = Some((a, s.into()));
+        self.tip = Some((a, lang::tr(self.lang, s).into_owned()));
     }
     pub fn button_width(&mut self, words: &str, icon: bool, big: bool) -> f32 {
         let size = if big { 22.0 } else { 15.0 };
@@ -578,6 +599,8 @@ impl Ui {
     }
     /// `words` may be empty: then the icon stands alone and `tip` names it.
     pub fn button(&mut self, key: &str, a: Rect, kind: Kind, icon: Option<&'static str>, words: &str, tip: &str, enabled: bool) -> bool {
+        let words = lang::tr(self.lang, words);
+        let tip = lang::tr(self.lang, tip);
         let k = id(key);
         let was = (self.live, self.alpha);
         if !enabled {
@@ -600,22 +623,22 @@ impl Ui {
         self.fill(b, radius, [0, 1, 2, 3].map(|i| base[i] + (over[i] - base[i]) * h));
         let (size, isize) = if big { (22.0, 22.0) } else { (15.0, if words.is_empty() { 23.0 } else { 20.0 }) };
         if words.is_empty() {
-            self.named(k, tip);
+            self.named(k, &tip);
             if let Some(i) = icon {
                 self.icon(i, a.x + (a.w - isize) / 2.0, a.y + (a.h - isize) / 2.0, isize, fg);
             }
             if hover {
-                self.tip(a, tip);
+                self.tip(a, &tip);
             }
         } else {
             let gap = if big { 12.0 } else { 7.0 };
-            let w = self.measure(words, size, true);
+            let w = self.measure_raw(&words, size, true);
             let mut x = a.x + (a.w - w - if icon.is_some() { isize + gap } else { 0.0 }) / 2.0;
             if let Some(i) = icon {
                 self.icon(i, x, a.y + (a.h - isize) / 2.0, isize, fg);
                 x += isize + gap;
             }
-            self.centred(words, r(x, a.y, w + 1.0, a.h), size, true, fg);
+            self.centred_raw(&words, r(x, a.y, w + 1.0, a.h), size, true, fg);
         }
         self.focus_ring(k, a, radius);
         (self.live, self.alpha) = was;
@@ -623,11 +646,12 @@ impl Ui {
     }
     /// A one-line text field. Returns true when Enter is pressed in it.
     pub fn field(&mut self, key: &str, a: Rect, f: &mut Field, hint: &str, icon: Option<&'static str>) -> bool {
+        let hint = lang::tr(self.lang, hint);
         let k = id(key);
         let t = self.theme;
         if self.live {
             self.order.push(k);
-            self.nodes.push(Node { key: k, role: Role::Field, name: hint.into(), value: f.text.clone(), on: None, at: a });
+            self.nodes.push(Node { key: k, role: Role::Field, name: hint.clone().into_owned(), value: f.text.clone(), on: None, at: a });
         }
         if let Some(i) = self.typed.iter().position(|t| self.live && t.0 == k) {
             f.text = self.typed.remove(i).1;
@@ -686,15 +710,15 @@ impl Ui {
             self.line(a, 13.0, t.ring);
         }
         let head: String = f.text.chars().take(f.caret).collect();
-        let at = if on { self.measure(&head, 15.0, false) } else { 0.0 };
+        let at = if on { self.measure_raw(&head, 15.0, false) } else { 0.0 };
         let slide = (at - w + 4.0).max(0.0);
         let ty = a.y + (a.h - 18.0) / 2.0;
         if f.text.is_empty() {
-            self.text(hint, x, ty, w, 15.0, false, t.soft);
+            self.text_raw(&hint, x, ty, w, 15.0, false, t.soft);
         } else {
             let outer = self.clip;
             unsafe { self.ctx.PushAxisAlignedClip(&r(x, a.y, w + 2.0, a.h).d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
-            self.text(&f.text.clone(), x - slide, ty, 4000.0, 15.0, false, t.ink);
+            self.text_raw(&f.text.clone(), x - slide, ty, 4000.0, 15.0, false, t.ink);
             unsafe { self.ctx.PopAxisAlignedClip() };
             self.clip = outer;
         }
@@ -705,10 +729,12 @@ impl Ui {
     }
     fn caret_at(&mut self, s: &str, x: f32) -> usize {
         let n = s.chars().count();
-        (0..=n).min_by_key(|i| ((self.measure(&s.chars().take(*i).collect::<String>(), 15.0, false) - x).abs() * 100.0) as i64).unwrap_or(n)
+        (0..=n).min_by_key(|i| ((self.measure_raw(&s.chars().take(*i).collect::<String>(), 15.0, false) - x).abs() * 100.0) as i64).unwrap_or(n)
     }
     /// A row that turns something on or off.
     pub fn switch(&mut self, key: &str, b: Rect, words: &str, more: &str, on: bool) -> bool {
+        let words = lang::tr(self.lang, words);
+        let more = lang::tr(self.lang, more);
         let (k, t) = (id(key), self.theme);
         let (hover, _, chosen) = self.hit(k, b);
         self.state(k, on);
@@ -720,9 +746,9 @@ impl Ui {
         }
         let x = b.x + 12.0;
         let small = more.is_empty();
-        self.text(words, x, b.y + if small { (b.h - 19.0) / 2.0 } else { b.h / 2.0 - 19.0 }, b.w - 86.0, 15.0, true, t.ink);
+        self.text_raw(&words, x, b.y + if small { (b.h - 19.0) / 2.0 } else { b.h / 2.0 - 19.0 }, b.w - 86.0, 15.0, true, t.ink);
         if !small {
-            self.text(more, x, b.y + b.h / 2.0 + 2.0, b.w - 86.0, 13.0, false, t.soft);
+            self.text_raw(&more, x, b.y + b.h / 2.0 + 2.0, b.w - 86.0, 13.0, false, t.soft);
         }
         let q = self.ease(k ^ 6, on as i32 as f32).clamp(0.0, 1.0);
         let s = r(b.x + b.w - 58.0, b.y + b.h / 2.0 - 14.0, 46.0, 28.0);

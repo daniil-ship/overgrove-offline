@@ -165,6 +165,10 @@ pub struct Settings {
     /// Where the window was left: left, top, right, bottom.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
+    /// The language of the interface: "en" or "ru".
+    pub language: String,
+    /// Look for broken mods and missing dependencies when an instance opens.
+    pub check_files: bool,
 }
 
 impl Default for Settings {
@@ -196,6 +200,8 @@ impl Default for Settings {
             borderless: true,
             window: None,
             maximized: false,
+            language: "en".into(),
+            check_files: true,
         }
     }
 }

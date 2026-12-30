@@ -1,3 +1,8 @@
+## New in 0.2.0
+
+- **Languages.** The launcher now speaks Russian and English. Pick your language in Appearance. Buttons, menus, page names, dates, counts and "played ... ago" all follow your choice.
+- **Check game files can be turned off.** The file check that scans mods for conflicts and broken downloads now has a switch of its own in Settings. Turn it off and the scan stops, the "Find the broken mod" button disappears, and any warning it had raised is cleared.
+
 ## New in 0.1.11
 
 - **Borderless window.** The title bar of Windows is gone, and your island fills the window to the top. Minimize, maximize and close sit in the same row as the tabs.

@@ -53,11 +53,16 @@ impl Manage {
 }
 pub fn when(t: SystemTime) -> String {
     let [y, m, d, h, n] = win::local(t);
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    format!("{d} {} {y}, {h:02}:{n:02}", MONTHS[(m as usize).clamp(1, 12) - 1])
+    const MONTHS_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const MONTHS_RU: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+    let month = match crate::lang::current() {
+        crate::lang::Lang::Ru => MONTHS_RU[(m as usize).clamp(1, 12) - 1],
+        _ => MONTHS_EN[(m as usize).clamp(1, 12) - 1],
+    };
+    format!("{d} {} {y}, {h:02}:{n:02}", month)
 }
 pub fn megabytes(n: u64) -> String {
-    if n >= 1 << 30 { format!("{:.1} GB", n as f64 / (1u64 << 30) as f64) } else { if n < 1 << 20 { "under 1 MB".into() } else { format!("{} MB", n.div_ceil(1 << 20)) } }
+    if n >= 1 << 30 { format!("{:.1} GB", n as f64 / (1u64 << 30) as f64) } else { if n < 1 << 20 { crate::lang::tr_now("under 1 MB").into_owned() } else { format!("{} MB", n.div_ceil(1 << 20)) } }
 }
 pub fn format_playtime(secs: u64) -> String {
     let mins = secs / 60;
@@ -286,7 +291,7 @@ impl App {
                 }
             },
         );
-        if !is_horizon {
+        if !is_horizon && self.store.settings.check_files {
             let place2 = self.place(&i);
             let id_issues = i.id.clone();
             self.later(
@@ -765,7 +770,7 @@ impl App {
             }
             x -= 6.0;
         }
-        if i.loader != Loader::Vanilla {
+        if i.loader != Loader::Vanilla && self.store.settings.check_files {
             let (w, bw) = (x - v.x - 6.0, u.button_width("Find the broken mod", true, false));
             let (words, bw) = if bw > w { ("", 42.0) } else { ("Find the broken mod", bw) };
             if u.button("find broken", r(v.x + 4.0, v.y, bw, 42.0), Kind::Quiet, Some("search"), words, "For a game that keeps crashing", true) {
