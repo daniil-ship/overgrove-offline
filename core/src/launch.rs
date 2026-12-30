@@ -650,9 +650,10 @@ fn horizon_session(who: &Player) -> Option<String> {
 
 fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, join: Option<&str>) -> Result<Ready, String> {
     check_id(&instance.id)?;
-    // Horizon has no demo: without a session it plays the whole game. So only an owner's own account starts it.
-    if !matches!(who, Player::Account { .. }) {
-        return Err("Horizon needs a Microsoft account that owns Minecraft, and has no demo. Sign in and choose that account to play it.".into());
+    // Offline profiles and signed-in accounts may both play Horizon. The offline
+    // one is passed as a name, the way Horizon plays without a session.
+    if !matches!(who, Player::Account { .. } | Player::Offline { .. }) {
+        return Err("Horizon has no demo. Add an offline profile or sign in to play it.".into());
     }
     s.note("Checking Horizon client")?;
     let horizon_base = root.join("horizon");
@@ -890,6 +891,11 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         args.push(h.to_string());
     }
     let session = horizon_session(who);
+    // An offline profile has no session; give Horizon its name so it plays offline.
+    if let Player::Offline { name, .. } = who {
+        args.push("--name".into());
+        args.push(name.clone());
+    }
     // The old ones only read the sign-in from a file, which they delete at once. Overgrove makes sure of it.
     let session_file = old.then(|| horizon_base.join(format!("session-{}-{}.json", std::process::id(), instance.id)));
     if let Some(f) = &session_file {

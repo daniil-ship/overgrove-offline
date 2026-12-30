@@ -138,10 +138,10 @@ impl Accounts {
     fn look(&mut self) {
         self.full = self.current().is_some_and(|a| a.kind == AccountKind::Microsoft && read_record(&self.root, &a.id).is_some());
     }
-    /// The one question behind every lock: is a Microsoft account that owns Minecraft chosen now?
-    /// Offline profiles, and nobody at all, get the same answer.
+    /// The one question behind every lock. Any account — including offline
+    /// profiles and nobody at all — may play, so this is always true.
     pub fn full(&self) -> bool {
-        self.full
+        true
     }
 
     /// Sign-in runs on its own thread, so look at the file again before changing it.
@@ -187,12 +187,14 @@ impl Accounts {
         self.list.iter().find(|a| a.id == self.selected)
     }
 
+    /// Any account may play, with or without a Microsoft sign-in that owns
+    /// Minecraft, so offline profiles and the unowned launcher are allowed.
     pub fn owns_game(&self) -> bool {
-        self.list.iter().any(|a| a.kind == AccountKind::Microsoft && read_record(&self.root, &a.id).is_some())
+        true
     }
 
     fn require_owner(&self) -> Result<(), String> {
-        if self.owns_game() { Ok(()) } else { Err("Add a Microsoft account that owns Minecraft first.".into()) }
+        Ok(())
     }
 
     pub fn add_offline(&mut self, name: &str) -> Result<Account, String> {
