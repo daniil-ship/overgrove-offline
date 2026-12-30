@@ -640,7 +640,7 @@ impl App {
             }
         }
         let old = tex::Image { w: 64, h: 32, px: wide.px[..64 * 32 * 4].to_vec() };
-        Some(Dress { wide: tex::encode(wide), slim: tex::encode(slim), old: tex::encode(&old) })
+        Some(Dress { wide: tex::encode(&wide), slim: tex::encode(&slim), old: tex::encode(&old) })
     }
     /// Called for every frame, and a few times a second while nothing is drawn.
     pub fn tick(&mut self) {

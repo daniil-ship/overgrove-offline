@@ -409,9 +409,10 @@ impl App {
         if self.capes_local.is_empty() {
             u.block("No capes of your own yet. Add a PNG picture of a cape; it shows in the game without an account.", x, v.y + 56.0, iw, 15.0, false, t.soft);
         } else {
-            let off = u.scroll("local capes list", v, self.capes_local.len() as f32 * 84.0);
+            let local = self.capes_local.clone();
+            let off = u.scroll("local capes list", v, local.len() as f32 * 84.0);
             u.clip_to(Some(v));
-            for (n, c) in self.capes_local.iter().enumerate() {
+            for (n, c) in local.iter().enumerate() {
                 let b = r(v.x, v.y + n as f32 * 84.0 - off, v.w - 10.0, 80.0);
                 let k = id("local cape") ^ n as u64;
                 let on = c.url == self.store.settings.cape;
