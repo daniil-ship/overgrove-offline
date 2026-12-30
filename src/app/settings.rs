@@ -267,8 +267,11 @@ impl App {
     }
     fn accounts_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
+        let tall = u.last_height("settings accounts");
+        let off = u.scroll("settings part", v, tall);
+        u.clip_to(Some(v));
         let (x, iw) = (v.x + 12.0, v.w - 24.0);
-        let mut y = v.y;
+        let mut y = v.y - off;
         if let Some(s) = self.signin.as_ref().map(|s| s.status()) {
             match s {
                 SignInStatus::Waiting { url, code } => {
@@ -301,6 +304,8 @@ impl App {
                 SignInStatus::Working(w) => u.text(&w, x, y + 6.0, iw, 15.0, false, t.soft),
                 _ => {}
             }
+            u.clip_to(None);
+            u.set_height("settings accounts", y - v.y + off);
             return;
         }
         for a in self.accounts.list.clone() {
@@ -350,6 +355,8 @@ impl App {
                 Err(e) => self.say(e),
             }
         }
+        u.clip_to(None);
+        u.set_height("settings accounts", y - v.y + off);
     }
     fn privacy_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
