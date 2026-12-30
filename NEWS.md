@@ -1,3 +1,7 @@
+## New in 0.2.1
+
+- **Horizon now plays under an offline profile.** A Horizon instance no longer refuses an offline account. The Horizon client runs offline without a session, under the name it is given, so Overgrove passes the offline profile's name (`--name`) and lets it play. Only the official Demo Mode still cannot launch Horizon. The sign-in prompt now says that an offline profile in Accounts can play Horizon too.
+
 ## New in 0.2.0
 
 - **Languages.** The launcher now speaks Russian and English. Pick your language in Appearance. Buttons, menus, page names, dates, counts and "played ... ago" all follow your choice.
