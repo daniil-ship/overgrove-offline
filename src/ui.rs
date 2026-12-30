@@ -134,15 +134,6 @@ struct Photo {
     size: [f32; 2],
     used: u64,
 }
-/// A cached D2D1 bitmap (a tile, an icon, an item shot). Kept only while the
-/// cache has room; the least recently used go first, so a long browse through
-/// big pictures does not grow the launcher without bound.
-struct Cached {
-    b: Option<ID2D1Bitmap1>,
-    w: u32,
-    h: u32,
-    used: u64,
-}
 
 pub struct Ui {
     ctx: ID2D1DeviceContext,
@@ -152,7 +143,7 @@ pub struct Ui {
     fonts: (Option<IDWriteFontCollection>, HSTRING, HSTRING),
     layouts: HashMap<(String, u32, bool, u32, u8), (IDWriteTextLayout, f32, f32)>,
     icons: HashMap<&'static str, ID2D1PathGeometry>,
-    bitmaps: HashMap<String, Cached>,
+    bitmaps: HashMap<String, Option<ID2D1Bitmap1>>,
     ease: HashMap<u64, Ease>,
     photos: HashMap<String, Photo>,
     frame: u64,
@@ -309,13 +300,6 @@ impl Ui {
         while self.photos.values().map(|p| p.size[0] * p.size[1] * 4.0).sum::<f32>() > 12e6 {
             let Some(k) = self.photos.iter().filter(|p| p.1.used < self.frame).min_by_key(|p| p.1.used).map(|p| p.0.clone()) else { break };
             self.photos.remove(&k);
-        }
-        // Cached bitmaps (tiles, icons, item shots) stay only while the cache has
-        // room: about 8 MB of pixels. The least recently used go first, so a long
-        // browse through big pictures cannot grow the launcher without bound.
-        while self.bitmaps.values().map(|c| c.w as f32 * c.h as f32 * 4.0).sum::<f32>() > 8e6 {
-            let Some(k) = self.bitmaps.iter().filter(|c| c.1.used < self.frame).min_by_key(|c| c.1.used).map(|c| c.0.clone()) else { break };
-            self.bitmaps.remove(&k);
         }
         self.asked.clear();
         self.typed.clear();
@@ -548,14 +532,10 @@ impl Ui {
     /// Draws part of a picture onto a parallelogram: origin, and the two edges leaving it. Texels stay sharp.
     pub fn picture(&mut self, key: &str, load: impl FnOnce() -> Option<Image>, from: Rect, at: [f32; 2], across: [f32; 2], along: [f32; 2], shade: f32) {
         if !self.bitmaps.contains_key(key) {
-            if let Some(i) = load() {
-                let b = self.bitmap(&i);
-                self.bitmaps.insert(key.into(), Cached { b, w: i.w, h: i.h, used: self.frame });
-            }
+            let b = load().and_then(|i| self.bitmap(&i));
+            self.bitmaps.insert(key.into(), b);
         }
-        let Some(c) = self.bitmaps.get_mut(key) else { return };
-        c.used = self.frame;
-        let Some(b) = c.b.as_ref() else { return };
+        let Some(Some(b)) = self.bitmaps.get(key) else { return };
         unsafe {
             self.ctx.SetTransform(&Matrix3x2 { M11: across[0], M12: across[1], M21: along[0], M22: along[1], M31: at[0], M32: at[1] });
             let unit = r(0.0, 0.0, 1.0, 1.0).d2d();
