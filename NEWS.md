@@ -1,4 +1,4 @@
-## New in 0.1.12
+## New in 0.2.2
 
 - **Far less memory.** Overgrove rests at under 25 MB. The island stands still behind other windows, slows down when you leave it alone, and saves battery. Settings has a switch for it, which also gives the smoothest edges when off.
 - **Every kind of Minecraft version.** Snapshots, pre-releases, experiments, April Fools versions, betas and alphas, each in its own list, with one search across all of them.
