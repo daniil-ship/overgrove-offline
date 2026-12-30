@@ -169,6 +169,12 @@ pub struct Settings {
     /// Where the window was left: left, top, right, bottom.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
+    /// "ru" or "en".
+    pub language: String,
+    /// Scan mods for conflicts and broken downloads.
+    pub check_files: bool,
+    /// A cape PNG worn without an account, baked onto the skin at launch.
+    pub cape: String,
 }
 
 impl Default for Settings {
@@ -202,6 +208,9 @@ impl Default for Settings {
             borderless: true,
             window: None,
             maximized: false,
+            language: "en".into(),
+            check_files: true,
+            cape: String::new(),
         }
     }
 }
