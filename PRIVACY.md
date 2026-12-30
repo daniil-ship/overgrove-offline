@@ -12,7 +12,7 @@ Mojang and Microsoft, for the game, for signing in and for the list of your Real
 
 ## Signing in
 
-You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it.
+You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it. Horizon builds for Minecraft 26.3 can only read the sign-in from a file, so it lies in Overgrove's folder for the seconds until the game has started.
 
 ## Discord
 

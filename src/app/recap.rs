@@ -40,7 +40,7 @@ impl App {
         u.fill(c, radius, DARK);
         let (x, y, w) = (c.x + 26.0, c.y + 24.0, c.w - 52.0);
 
-        let name = self.accounts.current().map_or("Your", |a| &a.name).to_string();
+        let name = self.account_name().unwrap_or("Your".into());
         let key = self.skin();
         if self.textures {
             self.skin_parts(u, g, &key, x, y - 1.0, 2.5, &[[8., 8., 8., 8., 0., 0.], [40., 8., 8., 8., 0., 0.]]);

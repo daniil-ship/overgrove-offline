@@ -47,6 +47,7 @@ struct Targets {
     rtv: Option<ID3D11RenderTargetView>,
     dsv: Option<ID3D11DepthStencilView>,
     size: (u32, u32),
+    samples: u32,
 }
 type Srv = Option<ID3D11ShaderResourceView>;
 
@@ -95,12 +96,14 @@ pub struct Gfx {
     shadow: (Option<ID3D11DepthStencilView>, Srv),
     tile_tex: ID3D11Texture2D,
     tile_srv: Srv,
+    /// How smooth edges are: samples a pixel, 2 or 4. Fewer take less memory.
+    pub samples: u32,
     targets: Option<Targets>,
     tiles: Tiles,
     uploaded: usize,
     isles: HashMap<String, Isle>,
     textures: HashMap<String, Srv>,
-    drawn: HashMap<String, Image>,
+    pub drawn: HashMap<String, Image>,
     limbs: Vec<Buf>, // six limbs, inner and outer, wide then slim
     cape: Buf,
     block: Buf,
@@ -121,8 +124,12 @@ fn made<T>(o: Option<T>) -> Result<T> {
     o.ok_or_else(|| Error::from(E_FAIL))
 }
 
-impl Gfx {
-    pub fn new(hwnd: HWND, dir: &Path, hardware_gpu: bool) -> Result<Gfx> {
+/// The graphics driver, opened. Loading it is most of the time Overgrove takes to open, so it may happen beside the rest.
+pub struct Device(ID3D11Device, ID3D11DeviceContext);
+// Only one thread at a time ever has it: it is made on one and given away.
+unsafe impl Send for Device {}
+impl Device {
+    pub fn open(hardware_gpu: bool) -> Result<Device> {
         unsafe {
             let (mut dev, mut ctx) = (None, None);
             // The driver's helper threads keep about 18 MB of buffers, and a scene this small doesn't need them.
@@ -132,7 +139,14 @@ impl Gfx {
             if !hardware_gpu || make(D3D_DRIVER_TYPE_HARDWARE, &mut dev, &mut ctx).is_err() {
                 make(D3D_DRIVER_TYPE_WARP, &mut dev, &mut ctx)?;
             }
-            let (dev, ctx): (ID3D11Device, ID3D11DeviceContext) = (made(dev)?, made(ctx)?);
+            Ok(Device(made(dev)?, made(ctx)?))
+        }
+    }
+}
+
+impl Gfx {
+    pub fn new(hwnd: HWND, dir: &Path, Device(dev, ctx): Device) -> Result<Gfx> {
+        unsafe {
             let dx: IDXGIDevice1 = dev.cast()?;
             dx.SetMaximumFrameLatency(1)?;
             let factory: IDXGIFactory2 = dx.GetAdapter()?.GetParent()?;
@@ -223,7 +237,7 @@ impl Gfx {
                 none: depth(false, false)?,
                 blend: [blend(true, D3D11_BLEND_ONE, D3D11_BLEND_ZERO)?, blend(false, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA)?, blend(false, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_COLOR)?],
                 samplers: [sampler(D3D11_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR, D3D11_COMPARISON_NEVER, -0.4)?, sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_COMPARISON_NEVER, 0.0)?, sampler(D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D11_COMPARISON_LESS_EQUAL, 0.0)?],
-                shadow, tile_tex, tile_srv, targets: None, tiles, uploaded: 0, isles: HashMap::new(), textures: HashMap::new(), drawn: HashMap::new(), limbs,
+                shadow, tile_tex, tile_srv, samples: 2, targets: None, tiles, uploaded: 0, isles: HashMap::new(), textures: HashMap::new(), drawn: HashMap::new(), limbs,
                 cape: made(upload(&dev, &Mesh::cape())?)?,
                 block: made(upload(&dev, &Mesh::block(obsidian))?)?,
                 card: made(upload(&dev, &Mesh::card([0, 0, 1, 1]))?)?,
@@ -319,12 +333,11 @@ impl Gfx {
         Ok(())
     }
     fn fit(&mut self, size: (u32, u32)) -> Result<()> {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.samples == self.samples) {
             return Ok(());
         }
         self.targets = None;
-        // Four samples a pixel in a normal window. A very large one has finer pixels and gets two, which keeps memory level.
-        let samples = if size.0 * size.1 > 1_600_000 { 2 } else { 4 };
+        let samples = self.samples;
         let make = |f, bind: D3D11_BIND_FLAG| -> Result<ID3D11Texture2D> {
             let mut t = None;
             unsafe { self.dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: f, SampleDesc: DXGI_SAMPLE_DESC { Count: samples, Quality: 0 }, BindFlags: bind.0 as u32, ..Default::default() }, None, Some(&mut t))? };
@@ -337,7 +350,7 @@ impl Gfx {
             self.dev.CreateRenderTargetView(&colour, None, Some(&mut rtv))?;
             self.dev.CreateDepthStencilView(&depth, None, Some(&mut dsv))?;
         }
-        self.targets = Some(Targets { colour, rtv, dsv, size });
+        self.targets = Some(Targets { colour, rtv, dsv, size, samples });
         Ok(())
     }
 

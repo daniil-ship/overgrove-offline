@@ -132,8 +132,8 @@ pub struct Settings {
     pub motion: bool,
     pub selected: String,
     pub skin: String,
-    /// A cape picture worn without an account, by its path. Empty for none.
-    pub cape: String,
+    /// Worn while no Microsoft account is chosen, so `skin` can wait there for its return.
+    pub offline_skin: String,
     pub servers: Vec<Server>,
     /// Show "Playing" in Discord.
     pub discord: bool,
@@ -156,6 +156,8 @@ pub struct Settings {
     pub discord_username: bool,
     pub discord_standby: bool,
     pub gpu_acceleration: bool,
+    /// Give memory back, slow down and stand still while nobody uses Overgrove.
+    pub optimize: bool,
     /// "tiny", "small", "normal", "large" or "huge"
     pub text_size: String,
     pub weather: bool,
@@ -167,12 +169,6 @@ pub struct Settings {
     /// Where the window was left: left, top, right, bottom.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
-    /// The language of the interface: "en" or "ru".
-    #[serde(default = "default_language")]
-    pub language: String,
-    /// Look for broken mods and missing dependencies when an instance opens.
-    #[serde(default = "default_check_files")]
-    pub check_files: bool,
 }
 
 impl Default for Settings {
@@ -182,7 +178,7 @@ impl Default for Settings {
             motion: true,
             selected: String::new(),
             skin: "entity/player/wide/steve".into(),
-            cape: String::new(),
+            offline_skin: String::new(),
             servers: Vec::new(),
             discord: true,
             updates: true,
@@ -198,6 +194,7 @@ impl Default for Settings {
             discord_username: true,
             discord_standby: true,
             gpu_acceleration: true,
+            optimize: true,
             text_size: "normal".into(),
             weather: true,
             animals: true,
@@ -205,20 +202,8 @@ impl Default for Settings {
             borderless: true,
             window: None,
             maximized: false,
-            language: "en".into(),
-            check_files: true,
         }
     }
-}
-
-/// The language a settings file without one starts on.
-fn default_language() -> String {
-    "en".into()
-}
-
-/// The file check a settings file without one starts on.
-fn default_check_files() -> bool {
-    true
 }
 
 /// A quarter of the PC's RAM, kept between 2 and 4 GB.

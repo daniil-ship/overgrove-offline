@@ -1,8 +1,8 @@
 <img src="docs/overgrove.png" width="96" alt="">
 
-# Overgrove-offline
+# Overgrove
 
-Overgrove-offline is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and uses around 100 MB of memory. Offline support
+Overgrove is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and rests at under 25 MB of memory.
 
 The islands have animals and weather, and you can rebuild them block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
@@ -16,8 +16,8 @@ The islands have animals and weather, and you can rebuild them block by block. D
 
 ## What it does
 
-- **Instances** for every Minecraft version, with Fabric, Quilt, Forge and NeoForge. Java is fetched for you.
-- **Horizon**, the open-source Rust remake of the game, with its own mod library. It needs an account that owns Minecraft: it has no demo.
+- **Instances** for releases, snapshots, pre-releases, experiments, betas and alphas, with Fabric, Quilt, Forge and NeoForge. Java is fetched for you.
+- **Horizon**, the open-source Rust remake of the game, with its own mod library and a choice of versions. It needs an account that owns Minecraft: it has no demo.
 - **Modrinth inside:** mods, resource packs, shaders, data packs and modpacks, with every filter, held to the version and loader of the instance.
 - **Optimize** adds well-known performance mods and a sensible amount of memory, and can undo it.
 - **Skins:** a wardrobe, one-click outfits, a skin editor that paints on the player, and skins by player name.
@@ -27,7 +27,7 @@ The islands have animals and weather, and you can rebuild them block by block. D
 - **Sharing:** a code gives a friend the same mods and settings.
 - **Care:** world backups, screenshots, a log that explains common crashes, repair, mod lists.
 - **Close at hand:** taskbar list, desktop shortcuts, servers, Realms and recent worlds on Home, and a card with your time in Minecraft.
-- Several accounts, Discord status, screen reader support, five text sizes, automatic updates.
+- Several accounts, Discord status, screen reader support, five text sizes, your own accent colour, automatic updates.
 
 ![Browsing Modrinth](docs/browse.png)
 
@@ -41,7 +41,9 @@ To remove Overgrove, uninstall it in Windows' list of apps. Your worlds and inst
 
 ## Accounts
 
-Playing the full game needs a Microsoft account that owns Minecraft. Without one, Minecraft starts in its official demo mode, and Horizon doesn't start. Offline profiles are available once such an account has been added.
+Playing the full game needs a Microsoft account that owns Minecraft. Without one, Minecraft starts in its official demo mode, and Horizon doesn't start. Up to ten offline profiles are available once such an account has been added.
+
+Some things work only while the Microsoft account itself is chosen: custom skins, saving in the skin editor, skins by player name, outfits, capes, Realms and Horizon. With an offline profile or in the demo they stay visible with a small lock, and you wear one of Minecraft's own skins. Nothing is deleted: your skin comes back with the account.
 
 ## Build it
 

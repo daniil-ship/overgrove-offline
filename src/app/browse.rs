@@ -33,12 +33,14 @@ pub struct Browse {
     loading: bool,
     typed: Option<(String, Instant)>,
     open: Option<Detail>,
+    /// Which build the library below was asked for.
+    horizon_for: (String, Option<String>),
     horizon_index: Option<Result<std::sync::Arc<crate::horizon_mods::Library>, String>>,
     horizon_loading: bool,
 }
 impl Default for Browse {
     fn default() -> Self {
-        Browse { text: Field::default(), q: Query::default(), fits: true, mc: String::new(), loader: Loader::Vanilla, world: 0, worlds: vec![], hits: vec![], total: 0, error: None, asked: None, turn: 0, loading: false, typed: None, open: None, horizon_index: None, horizon_loading: false }
+        Browse { text: Field::default(), q: Query::default(), fits: true, mc: String::new(), loader: Loader::Vanilla, world: 0, worlds: vec![], hits: vec![], total: 0, error: None, asked: None, turn: 0, loading: false, typed: None, open: None, horizon_for: Default::default(), horizon_index: None, horizon_loading: false }
     }
 }
 fn short(n: u64) -> String {
@@ -86,13 +88,19 @@ impl App {
     }
     /// Searches again when anything about the question changed.
     pub(super) fn look_again(&mut self) {
-        if self.is_horizon() {
+        if let Some(i) = self.current().filter(|i| i.loader == Loader::Horizon).cloned() {
+            let build = (i.version.clone(), i.loader_version.clone());
+            if self.browse.horizon_for != build && !self.browse.horizon_loading {
+                (self.browse.horizon_for, self.browse.horizon_index) = (build, None);
+            }
             if self.browse.horizon_index.is_none() && !self.browse.horizon_loading {
                 self.browse.horizon_loading = true;
-                let root = self.store.root.clone();
-                self.later(move || crate::horizon_mods::fetch_index(&root), |a, r| {
+                let place = self.place(&i);
+                self.later(move || crate::horizon_mods::fetch_index(&place), |a, r| {
                     a.browse.horizon_loading = false;
                     a.browse.horizon_index = Some(r.map(std::sync::Arc::new));
+                    // The instance may have changed meanwhile.
+                    a.look_again();
                 });
             }
             return;
@@ -534,7 +542,7 @@ impl App {
                 let k = id(tag) ^ id(group);
                 let (hover, _, chosen) = u.hit(k, b);
                 let (bg, fg) = match wanted {
-                    Some(true) => (t.leaf, hex(0xffffff)),
+                    Some(true) => (t.leaf, t.on_leaf),
                     Some(false) => (t.ink, t.panel),
                     None => (if hover { t.hover } else { t.sunk }, t.ink),
                 };
