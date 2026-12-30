@@ -115,6 +115,7 @@ pub struct App {
     pinged: Option<Instant>,
     skins: Vec<Skin>,
     trying: Option<String>,
+    trying_cape: Option<String>,
     launch: Option<Launch>,
     playing: String,
     playing_id: String,
@@ -147,6 +148,8 @@ pub struct App {
     accounts: Accounts,
     signin: Option<SignIn>,
     capes: Option<Result<Vec<Cape>, String>>,
+    /// Capes added as files, for playing without an account.
+    capes_local: Vec<Cape>,
     part: settings::Part,
     offline: Field,
     what: Field,
@@ -269,9 +272,9 @@ impl App {
         default_jvm.set(&store.settings.default_jvm_args);
         let mut a = App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
-            textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
+            textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, trying_cape: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
-            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
+            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, capes_local: vec![], part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
             default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
             store,
         };
@@ -347,6 +350,19 @@ impl App {
         for f in std::fs::read_dir(self.store.root.join("skins")).into_iter().flatten().flatten() {
             self.add_skin(&f.path());
         }
+        for f in std::fs::read_dir(self.store.root.join("capes")).into_iter().flatten().flatten() {
+            self.add_cape(&f.path());
+        }
+    }
+    fn add_cape(&mut self, p: &Path) {
+        let key = p.to_string_lossy().into_owned();
+        let Ok(b) = std::fs::read(p) else { return };
+        let Some(i) = tex::decode(&b) else { return };
+        if i.w != 64 || (i.h != 32 && i.h != 64) {
+            return;
+        }
+        self.capes_local.retain(|c| c.url != key);
+        self.capes_local.push(Cape { id: key.clone(), name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), url: key, active: false });
     }
     fn add_skin(&mut self, p: &Path) -> bool {
         let key = p.to_string_lossy().into_owned();
@@ -615,7 +631,14 @@ impl App {
         let i = tex::skin(&self.tex_dir, &s.key)?;
         let mut other = i.clone();
         tex::arms(&mut other, !s.slim);
-        let (wide, slim) = if s.slim { (&other, &i) } else { (&i, &other) };
+        let (mut wide, mut slim) = if s.slim { (other, i) } else { (i, other) };
+        // A cape worn without an account is painted onto the skins, so the game shows it.
+        if !self.store.settings.cape.is_empty() {
+            if let Some(c) = tex::load(&self.tex_dir, &self.store.settings.cape) {
+                tex::cape(&mut wide, &c);
+                tex::cape(&mut slim, &c);
+            }
+        }
         let old = tex::Image { w: 64, h: 32, px: wide.px[..64 * 32 * 4].to_vec() };
         Some(Dress { wide: tex::encode(wide), slim: tex::encode(slim), old: tex::encode(&old) })
     }
@@ -898,6 +921,10 @@ impl App {
         (key, self.active_cape())
     }
     pub fn active_cape(&self) -> Option<String> {
+        // A cape worn without an account is a picture on disk; it shows in the preview too.
+        if !self.store.settings.cape.is_empty() {
+            return Some(self.store.settings.cape.clone());
+        }
         self.capes
             .as_ref()?
             .as_ref()
