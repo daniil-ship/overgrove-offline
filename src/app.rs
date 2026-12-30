@@ -1908,9 +1908,9 @@ impl App {
                 }
             }
             Sheet::SignInPrompt(inst_id, join) => {
-                // Horizon has no demo, so there is nothing to offer without an owner.
+                // Horizon has no demo, but it plays under an offline profile as well as a signed-in account.
                 let demo = self.store.instances.iter().any(|i| i.id == inst_id && i.loader != Loader::Horizon);
-                let words = if demo { "You aren't signed in yet. Sign in with a Microsoft account that owns Minecraft to play the full game, add an offline profile in Accounts to play singleplayer and on offline-mode servers, or play in Minecraft's official Demo Mode." } else { "Horizon has no demo mode. Sign in with the Microsoft account that owns Minecraft to play it." };
+                let words = if demo { "You aren't signed in yet. Sign in with a Microsoft account that owns Minecraft to play the full game, add an offline profile in Accounts to play singleplayer and on offline-mode servers, or play in Minecraft's official Demo Mode." } else { "Sign in with a Microsoft account that owns Minecraft to play Horizon online, or add an offline profile in Accounts to play it offline." };
                 u.block(words, x, p.y + 72.0, iw, 15.0, false, t.soft);
                 let half = if demo { (iw - 8.0) / 2.0 } else { iw };
                 if u.button("prompt signin", r(x, foot, half, 48.0), Kind::Primary, None, "Sign in", "", true) {

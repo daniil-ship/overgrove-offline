@@ -635,9 +635,11 @@ fn horizon_session(who: &Player) -> Option<String> {
 
 fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, join: Option<&str>) -> Result<Ready, String> {
     check_id(&instance.id)?;
-    // Horizon has no demo and takes only a real session: an offline name hasn't got one.
-    if !matches!(who, Player::Account { .. }) {
-        return Err("Horizon has no demo mode and needs a signed-in account. Sign in with the Microsoft account that owns Minecraft to play it.".into());
+    // Horizon has no demo mode, so the official Demo profile can't play it. An
+    // offline profile can: without a session the client plays offline, under the
+    // name it is given (docs/microsoft-account.md).
+    if matches!(who, Player::Demo) {
+        return Err("Horizon has no demo mode. Sign in with a Microsoft account that owns Minecraft, or add an offline profile in Accounts to play it.".into());
     }
     s.note("Checking Horizon client")?;
     let horizon_base = root.join("horizon");
@@ -737,6 +739,13 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         "--home".into(),
         game_dir.to_string_lossy().into_owned(),
     ];
+
+    // An offline profile has no session, so it plays under its own name: Horizon
+    // reads --name and runs offline (docs/microsoft-account.md).
+    if let Player::Offline { name, .. } = who {
+        args.push("--name".into());
+        args.push(name.clone());
+    }
 
     if let Some(horizon_dir) = exe.parent() {
         let prepare_exe = horizon_dir.join("horizon-prepare.exe");
