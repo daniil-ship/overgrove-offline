@@ -5,6 +5,7 @@ mod app;
 mod chrome;
 mod config;
 mod desktop;
+mod lang;
 mod life;
 mod gfx;
 mod horizon_mods;
@@ -335,6 +336,8 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
             ui.mouse = if script.on() { [-9.0, -9.0] } else { [c.x as f32 / scale, c.y as f32 / scale] };
             ui.dt = dt;
             ui.time = start.elapsed().as_secs_f32();
+            ui.lang = crate::lang::Lang::from_code(&app.store.settings.language);
+            crate::lang::set_current(ui.lang);
             let mut drops = Vec::new();
             input(|i| {
                 ui.press = i.press.take().map(|p| p.map(|v| v / scale));

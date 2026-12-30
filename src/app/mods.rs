@@ -400,7 +400,7 @@ impl App {
             let mut y = y + u.block(&format!("{} has {} switched on. If one of them breaks the game, this finds it.", i.name, count(n as u64, "mod")), x, y, iw, 15.0, false, t.ink) + 12.0;
             y += u.block(&format!("Overgrove switches half of them off, you start the game, and say whether it broke. That halves the question each time, so about {} will do.", count((n.max(2) as f32).log2().ceil() as u64, "start")), x, y, iw, 15.0, false, t.soft) + 12.0;
             u.block("Nothing is deleted, and you can stop at any time. Use a test world: worlds can lose blocks from mods that are off.", x, y, iw, 15.0, false, t.soft);
-            if u.button("start hunt", r(x, foot, iw, 48.0), Kind::Primary, None, if idle { "Start the search" } else { "Looking at your mods" }, "", idle && n > 1) {
+            if u.button("start hunt", r(x, foot, iw, 48.0), Kind::Primary, None, if idle { "Start the search" } else { "Looking at your mods" }, "", idle && n > 1 && self.store.settings.check_files) {
                 self.hunt_step(&i, "hunt", |p| {
                     let h = p.new_hunt();
                     p.follow(&h)?;

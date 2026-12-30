@@ -125,6 +125,7 @@ impl App {
             ("discord user", "Show @username in Discord", "Display your active account name", s.discord_username),
             ("discord standby", "Show Standby when idle", "Switch status to Standby after 5 minutes", s.discord_standby),
             ("updates on", "Look for updates to Overgrove", if config::REPOSITORY.is_empty() { "Starts once Overgrove is on GitHub" } else { "Once each time it opens" }, s.updates),
+            ("check files", "Check game files", "Look for broken mods and missing dependencies when an instance opens", s.check_files),
         ] {
             if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
                 let s = &mut self.store.settings;
@@ -134,7 +135,12 @@ impl App {
                     "discord" => s.discord = !on,
                     "discord user" => s.discord_username = !on,
                     "discord standby" => s.discord_standby = !on,
+                    "check files" => s.check_files = !on,
                     _ => s.updates = !on,
+                }
+                if key == "check files" && !s.check_files {
+                    // Turning the check off: what it found no longer applies.
+                    self.manage.issues = None;
                 }
                 self.save();
             }
@@ -166,6 +172,18 @@ impl App {
             bx += bw + 8.0;
         }
         y += 80.0;
+
+        u.text("Language", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut lx = x;
+        for lang in [crate::lang::Lang::En, crate::lang::Lang::Ru] {
+            let bw = u.measure(lang.name(), 14.0, true) + 28.0;
+            if self.choice(u, lang.name(), r(lx, y + 28.0, bw, 38.0), self.store.settings.language == lang.code()) {
+                self.store.settings.language = lang.code().into();
+                self.save();
+            }
+            lx += bw + 8.0;
+        }
+        y += 82.0;
 
         u.text("Text size", x, y + 4.0, iw, 15.0, true, t.ink);
         let mut bx = x;

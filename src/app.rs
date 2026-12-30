@@ -199,14 +199,34 @@ fn now() -> u64 {
 fn ago(t: u64) -> String {
     let s = now().saturating_sub(t);
     match s {
-        _ if t == 0 => "Not played yet".into(),
-        0..=3599 => "Played just now".into(),
-        3600..=86399 => format!("Played {} ago", count(s / 3600, "hour")),
-        _ => format!("Played {} ago", count(s / 86400, "day")),
+        _ if t == 0 => crate::lang::tr_now("Not played yet").into_owned(),
+        0..=3599 => crate::lang::tr_now("Played just now").into_owned(),
+        3600..=86399 => format!("{} {}", crate::lang::tr_now("Played"), count(s / 3600, "hour")),
+        _ => format!("{} {}", crate::lang::tr_now("Played"), count(s / 86400, "day")),
     }
 }
 fn count(n: u64, one: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+    match crate::lang::current() {
+        crate::lang::Lang::En => if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") },
+        crate::lang::Lang::Ru => {
+            // Russian counts by the last two digits: 1, 21, 31 take the singular;
+            // 2–4, 22–24 take the genitive singular; the rest the genitive plural.
+            let end = n % 100;
+            let form = if end % 10 == 1 && end != 11 { 0 } else if end % 10 >= 2 && end % 10 <= 4 && end != 12 && end != 13 && end != 14 { 1 } else { 2 };
+            let plural = match one {
+                "day" => ["день", "дня", "дней"],
+                "file" => ["файл", "файла", "файлов"],
+                "hour" => ["час", "часа", "часов"],
+                "minute" => ["минута", "минуты", "минут"],
+                "mod" => ["мод", "мода", "модов"],
+                "other" => ["другой", "других", "других"],
+                "screenshot" => ["скриншот", "скриншота", "скриншотов"],
+                "thing" => ["вещь", "вещи", "вещей"],
+                _ => ["", "", ""],
+            };
+            if plural[0].is_empty() { format!("{n} {one}") } else { format!("{n} {}", plural[form]) }
+        }
+    }
 }
 fn thousands(n: u32) -> String {
     let s = n.to_string();
