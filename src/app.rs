@@ -1607,6 +1607,12 @@ impl App {
             let _ = f.read_to_end(&mut buf);
             self.console_lines.extend(String::from_utf8_lossy(&buf).lines().map(|l| l.replace('\t', "    ").chars().take(320).collect()));
         }
+        // The live log is capped: keep only the most recent lines, so a long
+        // game's log cannot grow the launcher's memory without bound.
+        const MAX_CONSOLE: usize = 2000;
+        if self.console_lines.len() > MAX_CONSOLE {
+            self.console_lines.drain(..self.console_lines.len() - MAX_CONSOLE);
+        }
         if let Some(cpu_ms) = run.cpu_time_ms() {
             let elapsed_ms = self.console_cpu.1.elapsed().as_millis() as f32;
             if self.console_cpu.0 > 0 && elapsed_ms > 100.0 {
