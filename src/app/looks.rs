@@ -56,6 +56,29 @@ impl App {
             self.say("That picture isn't a Minecraft skin. A skin is a PNG of 64 by 64 or 64 by 32 pixels.");
         }
     }
+    /// Saves a cape picture so it can be worn without an account.
+    pub(super) fn new_cape(&mut self, stem: &str, png: &[u8]) {
+        let dir = self.store.root.join("capes");
+        let to = free_name(&dir, &file_name(stem, "Cape"));
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&to, png)) {
+            self.say(format!("The cape could not be saved: {e}"));
+            return;
+        }
+        let key = to.to_string_lossy().into_owned();
+        match tex::decode(png) {
+            Some(i) if (i.w == 64 && i.h == 32) || (i.w == 64 && i.h == 64) => {
+                self.capes_local.retain(|c| c.url != key);
+                self.capes_local.push(Cape { id: key.clone(), name: stem.to_string(), url: key.clone(), active: false });
+                self.trying_cape = Some(key);
+                self.rail = Rail::Capes;
+                self.say("That cape is added. Pick it below to wear it.");
+            }
+            _ => {
+                let _ = std::fs::remove_file(&to);
+                self.say("That picture isn't a cape. A cape is a PNG of 64 by 32 pixels.");
+            }
+        }
+    }
     pub(super) fn skin_by_player(&mut self, player: String) {
         self.sheet = None;
         let trimmed = player.trim().to_string();
@@ -131,6 +154,13 @@ impl App {
             a.capes = None;
             a.say("Your new look is on. Others see it the next time you join a world.");
         });
+    }
+    /// Puts a cape on: here, and in the game through the small pack, without an account.
+    pub(super) fn wear_cape(&mut self, key: &str) {
+        self.store.settings.cape = key.into();
+        self.trying_cape = None;
+        self.save();
+        self.say(if self.store.settings.skin_in_game { "That cape is on. In Minecraft only you see it, because no Microsoft account is signed in." } else { "That cape is on in Overgrove. Turn on \"Show skin in game\" to see it in Minecraft." });
     }
     fn body(&self, u: &mut Ui, g: &Gfx, key: &str, slim: bool, x: f32, y: f32, k: f32) {
         let a = if slim { 3.0 } else { 4.0 };
@@ -366,13 +396,48 @@ impl App {
     fn cape_rail(&mut self, u: &mut Ui, v: Rect, p: Rect) {
         let t = u.theme;
         let (x, iw) = (v.x + 8.0, v.w - 24.0);
-        let Some(account) = self.microsoft() else {
-            u.block("Capes belong to a Microsoft account, so they need you to sign in. Then the ones you own appear here.", x, v.y + 10.0, iw, 15.0, false, t.soft);
-            if u.button("to accounts", r(x, v.y + 76.0, 150.0, 44.0), Kind::Quiet, Some("user"), "Accounts", "", true) {
-                self.open(Sheet::Accounts);
+        // Your own capes work without an account: they are painted onto the skin at launch.
+        let bw = u.button_width("Add", true, false);
+        if u.button("add cape", r(x + iw - bw, v.y + 4.0, bw, 44.0), Kind::Quiet, Some("import"), "Add", "Add a cape PNG file", true) {
+            if let Some(f) = win::pick(self.hwnd, "Add a cape file", "Minecraft cape (*.png)|*.png") {
+                match std::fs::read(&f) {
+                    Ok(b) => self.new_cape(&f.file_stem().unwrap_or_default().to_string_lossy(), &b),
+                    Err(e) => self.say(format!("That file could not be opened: {e}")),
+                }
             }
+        }
+        if self.capes_local.is_empty() {
+            u.block("No capes of your own yet. Add a PNG picture of a cape; it shows in the game without an account.", x, v.y + 56.0, iw, 15.0, false, t.soft);
+        } else {
+            let off = u.scroll("local capes list", v, self.capes_local.len() as f32 * 84.0);
+            u.clip_to(Some(v));
+            for (n, c) in self.capes_local.iter().enumerate() {
+                let b = r(v.x, v.y + n as f32 * 84.0 - off, v.w - 10.0, 80.0);
+                let k = id("local cape") ^ n as u64;
+                let on = c.url == self.store.settings.cape;
+                let (hover, _, chosen) = u.hit(k, b);
+                if on || hover {
+                    u.fill(b, 18.0, t.sunk);
+                }
+                self.picture_part(u, &c.url, [1.0, 1.0, 10.0, 16.0], r(b.x + 18.0, b.y + 8.0, 40.0, 64.0));
+                u.text(&c.name, b.x + 78.0, b.y + 30.0, b.w - 130.0, 16.0, true, t.ink);
+                if on {
+                    u.icon("check", b.x + b.w - 40.0, b.y + 30.0, 20.0, t.leaf);
+                }
+                u.state(k, on);
+                u.focus_ring(k, b.grow(-3.0), 15.0);
+                if chosen && !on {
+                    self.wear_cape(&c.url);
+                }
+            }
+            u.clip_to(None);
+        }
+        // Capes from a Microsoft account, when one is signed in, sit below your own.
+        let Some(account) = self.microsoft() else {
+            u.text("A cape you add is yours alone: only you see it, and it needs no account.", p.x + 26.0, p.y + p.h - 46.0, p.w - 52.0, 14.0, false, t.soft);
             return;
         };
+        u.text("Your own cape is on top. These are the ones Mojang gives out:", x, v.y + 56.0, iw, 15.0, false, t.soft);
         if self.capes.is_none() {
             self.capes = Some(Err(String::new()));
             let (root, id) = (self.store.root.clone(), account.clone());
@@ -380,12 +445,12 @@ impl App {
         }
         let list = match self.capes.clone() {
             Some(Ok(c)) if c.is_empty() => {
-                u.block("This account has no capes yet. Mojang gives them out at events.", x, v.y + 10.0, iw, 15.0, false, t.soft);
+                u.block("This account has no capes yet. Mojang gives them out at events.", x, v.y + 76.0, iw, 15.0, false, t.soft);
                 return;
             }
             Some(Ok(c)) => c,
             Some(Err(e)) => {
-                u.block(if e.is_empty() { "Asking Mojang which capes you own" } else { &e }, x, v.y + 10.0, iw, 15.0, false, if e.is_empty() { t.soft } else { t.bad });
+                u.block(if e.is_empty() { "Asking Mojang which capes you own" } else { &e }, x, v.y + 76.0, iw, 15.0, false, if e.is_empty() { t.soft } else { t.bad });
                 return;
             }
             None => return,

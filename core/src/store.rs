@@ -132,6 +132,8 @@ pub struct Settings {
     pub motion: bool,
     pub selected: String,
     pub skin: String,
+    /// A cape picture worn without an account, by its path. Empty for none.
+    pub cape: String,
     pub servers: Vec<Server>,
     /// Show "Playing" in Discord.
     pub discord: bool,
@@ -180,6 +182,7 @@ impl Default for Settings {
             motion: true,
             selected: String::new(),
             skin: "entity/player/wide/steve".into(),
+            cape: String::new(),
             servers: Vec::new(),
             discord: true,
             updates: true,
