@@ -36,21 +36,21 @@ impl Lang {
     }
 }
 
-/// The language the interface is drawing in right now. Helpers that build
-/// words without a `Ui` to hand (a count, a date) read it here, and the draw
-/// loop sets it each frame next to `Ui::lang`.
+// The language the interface is drawing in right now. Helpers that build
+// words without a `Ui` to hand (a count, a date) read it here, and the draw
+// loop sets it each frame next to `Ui::lang`.
 thread_local! {
-    static CURRENT: Lang = Lang::En;
+    static CURRENT: std::cell::Cell<Lang> = std::cell::Cell::new(Lang::En);
 }
 
 /// Remember the language being drawn, so word-building helpers can follow.
 pub fn set_current(lang: Lang) {
-    CURRENT.with(|c| *c = lang);
+    CURRENT.with(|c| c.set(lang));
 }
 
 /// The language being drawn right now.
 pub fn current() -> Lang {
-    CURRENT.with(|c| *c)
+    CURRENT.with(|c| c.get())
 }
 
 /// The words for `s` in the language being drawn right now.

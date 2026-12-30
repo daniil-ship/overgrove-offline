@@ -31,7 +31,7 @@ pub struct Manage {
     log: Option<Vec<String>>,
     crashes: Option<Vec<(PathBuf, SystemTime)>>,
     javas: Option<Vec<JavaRuntime>>,
-    issues: Option<Vec<crate::modrinth::ModIssue>>,
+    pub(super) issues: Option<Vec<crate::modrinth::ModIssue>>,
     profile_name: Field,
     adding_profile: bool,
     checking: bool,
