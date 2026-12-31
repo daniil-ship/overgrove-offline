@@ -380,8 +380,11 @@ impl App {
     fn worn(&self) -> String {
         let s = &self.store.settings;
         // An Ely.by account wears the skin Ely.by holds for its name, unless a
-        // custom skin was chosen on purpose.
-        if self.accounts.current().is_some_and(|a| a.kind == AccountKind::Ely) && s.skin.is_empty() {
+        // custom skin file was chosen on purpose (an absolute path).
+        if self.accounts.current().is_some_and(|a| a.kind == AccountKind::Ely)
+            && !Path::new(&s.skin).is_absolute()
+            && !s.skin.is_empty()
+        {
             if let Some(k) = &self.ely_skin {
                 return k.clone();
             }
