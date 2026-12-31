@@ -30,6 +30,10 @@ const SCOPE: &str = "XboxLive.signin offline_access";
 /// Offline profiles are for a few names, not for everyone who asks.
 const MOST_OFFLINE: usize = 10;
 pub(crate) const SERVICES: &str = "https://api.minecraftservices.com";
+/// Ely.by's Minecraft authentication server, a Mojang-compatible service.
+const ELY: &str = "https://authserver.ely.by";
+/// A stable launcher token, as Ely.by's authenticate endpoint asks for.
+const ELY_CLIENT: &str = "overgrove-launcher";
 
 /// Only this crate can make one, so a full-game `Player` can only come from [`Accounts::player`].
 #[derive(Clone)]
@@ -39,6 +43,7 @@ pub struct Proof(pub(crate) ());
 pub enum AccountKind {
     Microsoft,
     Offline,
+    Ely,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -231,8 +236,32 @@ impl Accounts {
                 let r = session(&self.root, id)?;
                 Ok(Player::Account { name: r.name, uuid: r.id, token: r.token, xuid: "0".into(), proof: Proof(()) })
             }
+            AccountKind::Ely => {
+                let r = ely_session(&self.root, id)?;
+                Ok(Player::Account { name: r.name, uuid: r.id, token: r.token, xuid: "0".into(), proof: Proof(()) })
+            }
         }
     }
+}
+
+/// Refreshes an Ely.by access token with Ely.by's own endpoint.
+fn ely_session(root: &Path, id: &str) -> Result<Record, String> {
+    let r = read_record(root, id).ok_or("This account needs signing in again.")?;
+    if r.expires > now() + 300 {
+        return Ok(r);
+    }
+    let form = [("accessToken", r.refresh.as_str()), ("clientToken", ELY_CLIENT), ("requestUser", "true")];
+    let (status, body) = post_form(&format!("{ELY}/auth/refresh"), &form)?;
+    if status != 200 {
+        return Err("Your Ely.by sign-in has expired. Sign in again.");
+    }
+    let access = body["accessToken"].as_str().ok_or("Ely.by gave no new access token.")?;
+    let mut r = r;
+    r.refresh = access.into();
+    r.token = access.into();
+    r.expires = now() + 3600;
+    write_record(root, &r)?;
+    Ok(r)
 }
 
 /// Java's `UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`, which servers in offline mode use.
@@ -281,10 +310,32 @@ fn session(root: &Path, id: &str) -> Result<Record, String> {
 /// A Minecraft token for a signed-in Microsoft account.
 pub(crate) fn token(root: &Path, id: &str) -> Result<String, String> {
     let accounts = Accounts::open(root);
-    if accounts.find(id)?.kind != AccountKind::Microsoft {
-        return Err("Skins and capes can only be changed on a Microsoft account.".into());
+    match accounts.find(id)?.kind {
+        AccountKind::Microsoft | AccountKind::Ely => Ok(session(root, id)?.token),
+        _ => Err("Skins and capes can only be changed on a signed-in account.".into()),
     }
-    Ok(session(root, id)?.token)
+}
+
+/// Signs in to Ely.by with a username and password, and stores the token.
+pub(crate) fn ely_signin(root: &Path, username: &str, password: &str) -> Result<Account, String> {
+    let form = [("username", username), ("password", password), ("clientToken", ELY_CLIENT), ("requestUser", "true")];
+    let (status, body) = post_form(&format!("{ELY}/auth/authenticate"), &form)?;
+    if status != 200 {
+        let why = body["error"].as_str().or_else(|| body["errorMessage"].as_str()).unwrap_or("Ely.by refused the sign-in.");
+        return Err(format!("Ely.by said: {why}"));
+    }
+    let access = body["accessToken"].as_str().ok_or("Ely.by gave no access token.")?;
+    let id = body["user"]["id"].as_str().ok_or("Ely.by gave no account id.")?;
+    let name = body["user"]["username"].as_str().ok_or("Ely.by gave no account name.")?;
+    let record = Record { id: id.into(), name: name.into(), client_id: ELY_CLIENT.into(), refresh: access.into(), token: access.into(), expires: now() + 3600 };
+    write_record(root, &record)?;
+    let account = Account { id: id.into(), name: name.into(), kind: AccountKind::Ely };
+    let mut accounts = Accounts::open(root);
+    accounts.list.retain(|a| a.id != account.id);
+    accounts.list.push(account.clone());
+    accounts.selected = account.id.clone();
+    accounts.save()?;
+    Ok(account)
 }
 
 /// What Realms wants to know: the session, in the header Minecraft uses for it.

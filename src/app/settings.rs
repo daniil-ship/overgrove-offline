@@ -125,6 +125,7 @@ impl App {
             ("discord user", "Show @username in Discord", "Display your active account name", s.discord_username),
             ("discord standby", "Show Standby when idle", "Switch status to Standby after 5 minutes", s.discord_standby),
             ("updates on", "Look for updates to Overgrove", if config::REPOSITORY.is_empty() { "Starts once Overgrove is on GitHub" } else { "Once each time it opens" }, s.updates),
+            ("check files", "Check game files", "Look for broken mods and missing dependencies when an instance opens", s.check_files),
         ] {
             if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
                 let s = &mut self.store.settings;
@@ -134,6 +135,7 @@ impl App {
                     "discord" => s.discord = !on,
                     "discord user" => s.discord_username = !on,
                     "discord standby" => s.discord_standby = !on,
+                    "check files" => s.check_files = !on,
                     _ => s.updates = !on,
                 }
                 self.save();
@@ -154,6 +156,18 @@ impl App {
         u.clip_to(Some(v));
         let (x, iw) = (v.x + 12.0, v.w - 34.0);
         let mut y = v.y - off;
+
+        u.text("Language", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut lx = x;
+        for lang in [crate::lang::Lang::En, crate::lang::Lang::Ru] {
+            let bw = u.measure(lang.name(), 15.0, true) + 28.0;
+            if self.choice(u, lang.name(), r(lx, y + 28.0, bw, 38.0), self.store.settings.language == lang.code()) {
+                self.store.settings.language = lang.code().into();
+                self.save();
+            }
+            lx += bw + 8.0;
+        }
+        y += 80.0;
 
         u.text("Theme", x, y + 4.0, iw, 15.0, true, t.ink);
         let mut bx = x;
@@ -323,7 +337,7 @@ impl App {
             u.state(k, on);
             u.icon(if on { "check" } else { "user" }, x, y + 20.0, 20.0, if on { t.leaf_ink } else { t.soft });
             u.text(&a.name, x + 32.0, y + 12.0, iw - 90.0, 15.0, true, t.ink);
-            u.text(if a.kind == AccountKind::Microsoft { "Microsoft account" } else { OFFLINE }, x + 32.0, y + 33.0, iw - 90.0, 13.0, false, t.soft);
+            u.text(match a.kind { AccountKind::Microsoft => "Microsoft account", AccountKind::Ely => "Ely.by account", _ => OFFLINE }, x + 32.0, y + 33.0, iw - 90.0, 13.0, false, t.soft);
             u.focus_ring(k, b.grow(-2.0), 14.0);
             if chosen {
                 if let Err(e) = self.accounts.select(&a.id) {
@@ -350,6 +364,21 @@ impl App {
             self.sign_in();
         }
         y += 72.0;
+
+        u.text("Ely.by account", x, y, iw, 15.0, true, t.ink);
+        y += 22.0 + u.block("An account from ely.by, a Mojang-compatible sign-in. Your password goes straight to Ely.by, and only the access token is kept.", x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
+        let ready_ely = self.ely_user.text.trim().len() >= 3 && !self.ely_pass.text.is_empty();
+        u.field("ely username", r(x, y, iw - 92.0, 46.0), &mut self.ely_user, "Username or email", None);
+        u.field("ely password", r(x, y + 50.0, iw - 92.0, 46.0), &mut self.ely_pass, "Password", None);
+        if u.button("add ely", r(x + iw - 84.0, y, 84.0, 96.0), Kind::Primary, Some("plus"), "Sign in", "", ready_ely) {
+            let name = self.ely_user.text.trim().to_string();
+            let pass = self.ely_pass.text.clone();
+            match core::ely_signin(&self.store.root, &name, &pass) {
+                Ok(_) => { self.ely_user.set(""); self.ely_pass.set(""); self.say("Signed in with Ely.by."); }
+                Err(e) => self.say(e),
+            }
+        }
+        y += 150.0;
         u.text("Offline profile", x, y, iw, 15.0, true, t.ink);
         let more = if owns { "A name to play with when there's no internet, or in worlds that allow it." } else { "For people who own Minecraft. Add the Microsoft account that owns it first." };
         y += 22.0 + u.block(more, x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
