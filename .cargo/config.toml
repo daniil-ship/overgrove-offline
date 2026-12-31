@@ -2,4 +2,5 @@
 target = "x86_64-pc-windows-msvc"
 
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# Control Flow Guard and shadow stacks: Windows ends the program when something bends its course.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard", "-C", "link-arg=/CETCOMPAT", "-C", "link-arg=/PDBALTPATH:overgrove.pdb"]

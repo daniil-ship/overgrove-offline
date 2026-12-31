@@ -23,6 +23,8 @@ pub struct Job {
     pub title: String,
     /// It ends in a new instance, which the scene shows.
     pub makes: bool,
+    /// The instance it works on, for the line on its row.
+    pub on: Option<String>,
     state: Arc<JobState>,
 }
 impl Job {
@@ -59,7 +61,8 @@ impl App {
         self.jobs.count += 1;
         let id = self.jobs.count;
         let state = Arc::new(JobState { now: Mutex::new(("Waiting".into(), 0.0)), steps: Default::default(), stop: AtomicBool::new(false) });
-        self.jobs.list.push(Job { id, key: key.into(), title: title.into(), makes: false, state: state.clone() });
+        let on = self.store.instances.iter().find(|i| key.ends_with(&i.id)).map(|i| i.id.clone());
+        self.jobs.list.push(Job { id, key: key.into(), title: title.into(), makes: false, on, state: state.clone() });
         let tx = self.tx.clone();
         let task: Task = Box::new(move || {
             let tick = |t: &str, p: f32| {
@@ -79,7 +82,10 @@ impl App {
                 match r {
                     Ok(v) => then(a, v),
                     Err(_) if stopped => {}
-                    Err(e) => a.say(e),
+                    Err(e) => {
+                        a.say(e);
+                        a.bars.failed = true;
+                    }
                 }
                 a.reload_items();
             })));
@@ -169,25 +175,23 @@ impl App {
         }
         let ((words, p), title, more) = (j.now(), j.title.clone(), self.jobs.list.len() - 1);
         let stop = j.state.clone();
+        let task = format!("job {}", j.id);
         (u.alpha, u.live) = (a.min(1.0), on && self.menu.is_none());
         let t = u.theme;
-        let b = r((u.size[0] - 440.0) / 2.0, u.size[1] - 28.0 - 78.0 * a, 440.0, 78.0);
+        let b = r((u.size[0] - 440.0) / 2.0, u.size[1] - 28.0 - 100.0 * a, 440.0, 100.0);
         u.fill(b.grow(6.0), 26.0, [t.ink[0], t.ink[1], t.ink[2], 0.10]);
         u.panel(b, 20.0);
         let title = if more > 0 { format!("{title}, {more} more waiting") } else { title };
         let lw = u.button_width("Logs", false, false);
         let tw = b.w - 92.0 - lw;
         u.text(&title, b.x + 20.0, b.y + 13.0, tw, 15.0, true, t.ink);
-        u.text(&words, b.x + 20.0, b.y + 34.0, tw, 13.0, false, t.soft);
-        u.fill(r(b.x + 20.0, b.y + 59.0, tw, 5.0), 2.5, t.sunk);
-        let p = u.ease(id("job bar"), p.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-        if p > 0.01 {
-            u.fill(r(b.x + 20.0, b.y + 59.0, tw * p, 5.0), 2.5, t.leaf);
-        }
-        if u.button("stop job", r(b.x + b.w - 56.0, b.y + 19.0, 40.0, 40.0), Kind::Ghost, Some("close"), "", "Cancel", true) {
+        u.text(super::progress::words(&words), b.x + 20.0, b.y + 34.0, tw, 13.0, false, t.soft);
+        let how = if p > 0.0 { super::progress::How::Share(p) } else { super::progress::How::Step(0, 1) };
+        self.progress_bar(u, &task, &title, how, &words, b.x + 20.0, b.y + 60.0, b.w - 40.0);
+        if u.button("stop job", r(b.x + b.w - 56.0, b.y + 12.0, 40.0, 40.0), Kind::Ghost, Some("close"), "", "Cancel", true) {
             stop.stop.store(true, Relaxed);
         }
-        if u.button("job logs", r(b.x + b.w - 62.0 - lw, b.y + 19.0, lw, 40.0), Kind::Quiet, None, "Logs", "", true) {
+        if u.button("job logs", r(b.x + b.w - 62.0 - lw, b.y + 12.0, lw, 40.0), Kind::Quiet, None, "Logs", "", true) {
             if let Some((name, job)) = self.jobs.first() {
                 self.watch(name, Watch::Job(job));
             }
@@ -199,6 +203,12 @@ impl Jobs {
     pub(super) fn makes_instance(&mut self, key: &str) {
         if let Some(j) = self.list.iter_mut().find(|j| j.key == key) {
             j.makes = true;
+        }
+    }
+    /// This job changes an instance that exists, so its row shows the progress.
+    pub(super) fn works_on(&mut self, key: &str, instance: &str) {
+        if let Some(j) = self.list.iter_mut().find(|j| j.key == key) {
+            j.on = Some(instance.into());
         }
     }
     /// The one that is running.

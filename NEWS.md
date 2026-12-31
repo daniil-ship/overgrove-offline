@@ -1,8 +1,13 @@
-## New in 0.1.12
+## New in 0.2.0
 
-- **Far less memory.** Overgrove rests at under 25 MB. The island stands still behind other windows, slows down when you leave it alone, and saves battery. Settings has a switch for it, which also gives the smoothest edges when off.
-- **Every kind of Minecraft version.** Snapshots, pre-releases, experiments, April Fools versions, betas and alphas, each in its own list, with one search across all of them.
-- **Choose your Horizon version**: Minecraft 26.3 or 26.4.1, and the exact build.
-- **Your own accent colour**, from a picker or a hex code.
-- **Offline profiles have limits.** Custom skins, saving in the skin editor, outfits, capes, Realms and Horizon now need the Microsoft account that owns Minecraft to be chosen. The same goes for the demo. Nothing is deleted: everything is back when you choose that account. You can have up to ten offline profiles.
-- **Fixed:** islands you built yourself no longer disappear after a game closes, the Accounts window scrolls properly with many accounts, and one click no longer opens and closes it.
+- **Happy New Year 2027.** A theme in midnight blue and gold: fireworks, lanterns, party hats, a countdown on Home and a big show at midnight. Overgrove offers it once, and it is in Settings, Look. It leaves again after 0.2.2, and your own theme comes back. From 30 January to 13 February it turns red and gold for the Lunar New Year.
+- **Your world as your island.** Open the map of any world, drag to a spot you like, and that piece of it floats on Home.
+- **Trophies.** Fifteen things you have done in your worlds appear on the island.
+- **World time machine.** Each world's backups are a timeline with pictures. Going back puts the same world back, and backs up the present one first.
+- **Host for friends.** Start Minecraft's own server for an instance from its new Friends tab, and send an invite code that sets a friend up with the same version and mods. Needs Minecraft 1.18.1 or newer. This is new, so please report anything odd.
+- **Bedrock.** Play Bedrock from Overgrove, see its worlds, back them up, and add add-ons straight from a file. You need Minecraft for Windows installed.
+- **Photo mode.** Eight poses, any time of day and weather, up to 3840 x 2160.
+- **Find anything with Ctrl+K**, and **copy** worlds, controls and settings between instances.
+- **Real progress bars** with size, speed and time left, and faster installs: about a quarter less waiting for a new Minecraft version in our test. Big downloads go on where they stopped.
+- **Tidier.** Settings are now Game, Look, Island, Overgrove and About. An instance's log and repair are under Options, Fix problems. Discord is one choice instead of three switches.
+- **Fixed:** two backups in the same minute no longer replace each other, a backup only counts once it is fully written, and opening an old Overgrove.exe no longer replaces a newer one.

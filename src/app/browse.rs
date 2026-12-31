@@ -88,6 +88,9 @@ impl App {
     }
     /// Searches again when anything about the question changed.
     pub(super) fn look_again(&mut self) {
+        if self.browse.q.kind != What::ModPack && self.bedrock_now().is_some() {
+            return;
+        }
         if let Some(i) = self.current().filter(|i| i.loader == Loader::Horizon).cloned() {
             let build = (i.version.clone(), i.loader_version.clone());
             if self.browse.horizon_for != build && !self.browse.horizon_loading {
@@ -204,7 +207,7 @@ impl App {
                     let f = v.file()?;
                     let to = root.join("cache").join(format!("{}.mrpack", v.id));
                     let size = f.size.max(1);
-                    crate::net::download(&f.url, &to, &f.hashes.sha1, &|n| tick("Downloading the modpack", n as f32 / size as f32 * 0.1))?;
+                    crate::net::download(&f.url, &to, &f.hashes.sha1, &|n| tick(&format!("Downloading the modpack{}", overgrove_core::amount(n, size)), n as f32 / size as f32 * 0.1))?;
                     let mut s = Store::open();
                     let r = import_file(&mut s, &to, &|t, p| tick(t, 0.1 + p * 0.9));
                     // Only the downloaded copy, which can be fetched again.
@@ -224,6 +227,10 @@ impl App {
             self.say("Create an instance first, then add things to it.");
             return;
         };
+        if i.loader == Loader::Bedrock {
+            self.say("That is for Java Edition. Choose a Java instance first.");
+            return;
+        }
         if i.loader == Loader::Vanilla && matches!(kind, What::Mod | What::Shader) {
             self.open(Sheet::Loader(kind, id_, title_));
             return;
@@ -235,6 +242,7 @@ impl App {
             return;
         }
         let name = i.name.clone();
+        let on = i.id.clone();
         self.job(
             project,
             title,
@@ -247,6 +255,7 @@ impl App {
                 });
             },
         );
+        self.jobs.works_on(project, &on);
     }
     /// A new instance made by a job joins the others.
     pub(super) fn welcome_in(&mut self, i: Instance) {
@@ -311,6 +320,10 @@ impl App {
             x += bw + 2.0;
         }
         let view = r(p.x + 12.0, p.y + 126.0, p.w - 24.0, p.h - 138.0);
+        if self.browse.q.kind != What::ModPack && self.bedrock_now().is_some() {
+            self.bedrock_browse(u, view);
+            return;
+        }
         if self.is_horizon() {
             self.horizon_results(u, view);
             return;
@@ -475,6 +488,14 @@ impl App {
                 changed = true;
             }
             y += 74.0;
+            if i.loader == Loader::Bedrock {
+                u.clip_to(None);
+                u.set_height("filters", y - top);
+                if changed {
+                    self.look_again();
+                }
+                return;
+            }
             if i.loader == Loader::Horizon {
                 let words = "Mods that work in a finished Horizon. Native mods need Horizon built again, so they aren't shown.";
                 let bh = 46.0 + u.block_height(words, iw - 20.0, 12.5, false);

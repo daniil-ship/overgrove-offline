@@ -6,15 +6,17 @@ use crate::{config, report, update};
 pub enum Part {
     #[default]
     Game,
-    Appearance,
-    Privacy,
+    Look,
+    Island,
+    Overgrove,
     About,
 }
-const PRIVACY: [(&str, &str); 6] = [
+const PRIVACY: [(&str, &str); 7] = [
     ("Overgrove keeps to this PC", "Your instances, worlds, skins, settings and logs are files in Overgrove's folder. There is no Overgrove server, no account with us, no statistics and no advertising."),
     ("What it talks to", "Mojang and Microsoft, for the game, for signing in and for the list of your Realms. Fabric, Quilt, Forge and NeoForge, when you use them. Modrinth, when you browse, add or update something. Horizon's library and its files on GitHub, when an instance uses Horizon. Adoptium, when you install its Java. mclo.gs, when you share a log. GitHub, to look for a new Overgrove. The servers you save, to ask who is online. Each of them sees your internet address, as any website does."),
     ("Signing in", "You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it. Horizon builds for Minecraft 26.3 can only read the sign-in from a file, so it lies in Overgrove's folder for the seconds until the game has started."),
-    ("Discord", "Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn any of this off under Game."),
+    ("Playing with friends", "A server you start runs on this PC. Friends on the same Wi-Fi connect straight to it. With e4mc they connect through e4mc's service, which then sees your and their network addresses. An invite code holds your server's address, so give it only to people you trust."),
+    ("Discord", "Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn it off under Overgrove."),
     ("Bug reports", "Nothing is sent by itself. A report opens in your browser with your Windows name, keys and network addresses taken out, and you decide whether to post it. Sharing a log uploads it to mclo.gs, cleaned in the same way, where anyone with the link can read it."),
     ("Leaving", "Uninstalling keeps your worlds. To remove everything, uninstall and then delete Overgrove's folder."),
 ];
@@ -48,7 +50,7 @@ impl App {
 
     pub(super) fn settings_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, end: f32) {
         let mut bx = x - 4.0;
-        for (p, n) in [(Part::Game, "Game"), (Part::Appearance, "Appearance"), (Part::Privacy, "Privacy"), (Part::About, "About")] {
+        for (p, n) in [(Part::Game, "Game"), (Part::Look, "Look"), (Part::Island, "Island"), (Part::Overgrove, "Overgrove"), (Part::About, "About")] {
             let bw = u.measure(n, 15.0, true) + 26.0;
             if self.choice(u, n, r(bx, y, bw, 40.0), self.part == p) {
                 self.part = p;
@@ -59,8 +61,9 @@ impl App {
         let v = r(x - 12.0, y + 54.0, iw + 24.0, end - y - 54.0);
         match self.part {
             Part::Game => self.game_part(u, v),
-            Part::Appearance => self.appearance_part(u, v),
-            Part::Privacy => self.privacy_part(u, v),
+            Part::Look => self.look_part(u, v),
+            Part::Island => self.island_part(u, v),
+            Part::Overgrove => self.overgrove_part(u, v),
             Part::About => self.about_part(u, v),
         }
     }
@@ -118,38 +121,16 @@ impl App {
         y += 74.0 + u.block(more, x, y + 72.0, iw, 13.0, false, t.soft) + 16.0;
 
         let s = self.store.settings.clone();
-        for (key, words, more, on) in [
+        y = self.switches(u, v, y, &[
             ("default fullscreen", "Start Minecraft in full screen", "Applies unless an instance sets its own", s.default_fullscreen),
             ("skin in game", "Show my skin in Minecraft", "Without a sign-in, only you see it", s.skin_in_game),
-            ("discord", "Discord Rich Presence", "Show Overgrove and Minecraft status in Discord", s.discord),
-            ("discord user", "Show @username in Discord", "Display your active account name", s.discord_username),
-            ("discord standby", "Show Standby when idle", "Switch status to Standby after 5 minutes", s.discord_standby),
-            ("updates on", "Look for updates to Overgrove", if config::REPOSITORY.is_empty() { "Starts once Overgrove is on GitHub" } else { "Once each time it opens" }, s.updates),
-        ] {
-            if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
-                let s = &mut self.store.settings;
-                match key {
-                    "default fullscreen" => s.default_fullscreen = !on,
-                    "skin in game" => s.skin_in_game = !on,
-                    "discord" => s.discord = !on,
-                    "discord user" => s.discord_username = !on,
-                    "discord standby" => s.discord_standby = !on,
-                    _ => s.updates = !on,
-                }
-                self.save();
-            }
-            y += 58.0;
-        }
-        if u.button("data", r(x, y + 10.0, 180.0, 42.0), Kind::Quiet, Some("folder"), "Overgrove's files", "", true) {
-            win::open(&self.store.root);
-        }
-        y += 62.0;
+        ]);
         u.clip_to(None);
         u.set_height("settings game", y - v.y + off);
     }
-    fn appearance_part(&mut self, u: &mut Ui, v: Rect) {
+    fn look_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
-        let tall = u.last_height("settings appearance");
+        let tall = u.last_height("settings look");
         let off = u.scroll("settings part", v, tall);
         u.clip_to(Some(v));
         let (x, iw) = (v.x + 12.0, v.w - 34.0);
@@ -159,11 +140,22 @@ impl App {
         let mut bx = x;
         for (val, label) in [("auto", "Auto (follow sky)"), ("light", "Light"), ("dark", "Dark")] {
             let bw = u.measure(label, 14.0, true) + 28.0;
-            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.store.settings.theme_mode == val) {
+            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.party().is_none() && self.store.settings.theme_mode == val) {
                 self.store.settings.theme_mode = val.into();
+                self.store.settings.party = false;
                 self.save();
             }
             bx += bw + 8.0;
+        }
+        // Only while there is a New Year look. The theme from before it is kept.
+        if let Some(look) = App::party_today() {
+            let label = if look == crate::party::Look::Gold { "2027" } else { "Lunar New Year" };
+            let bw = u.measure(label, 14.0, true) + 28.0;
+            if self.choice(u, label, r(bx, y + 28.0, bw, 38.0), self.store.settings.party) {
+                self.store.settings.party = true;
+                self.store.settings.party_offered = look.key().into();
+                self.save();
+            }
         }
         y += 80.0;
 
@@ -179,94 +171,160 @@ impl App {
         }
         y += 80.0;
 
-        u.text("Accent colour", x, y + 4.0, iw, 15.0, true, t.ink);
-        let mut ax = x;
-        let own = self.accent.rgb();
-        let custom = format!("#{}", self.accent.code());
-        for (val, label, swatch) in [
-            ("forest", "Forest", hex(0x1E7A3E)),
-            ("ocean", "Ocean", hex(0x1D6FD8)),
-            ("cherry", "Cherry", hex(0xC93B76)),
-            ("amber", "Amber", hex(0xC47A14)),
-            ("violet", "Violet", hex(0x6D45C7)),
-            (&custom, "Custom", hex(u32::from_be_bytes([0, own[0], own[1], own[2]]))),
-        ] {
-            let bw = u.measure(label, 14.0, true) + 42.0;
-            if ax + bw > x + iw + 6.0 {
-                ax = x;
-                y += 42.0;
+        if self.party().is_some() {
+            u.text("Accent colour", x, y + 4.0, iw, 15.0, true, t.ink);
+            u.text("The New Year theme brings its own", x, y + 26.0, iw, 13.5, false, t.soft);
+            y += 62.0;
+        } else {
+            u.text("Accent colour", x, y + 4.0, iw, 15.0, true, t.ink);
+            let mut ax = x;
+            let own = self.accent.rgb();
+            let custom = format!("#{}", self.accent.code());
+            for (val, label, swatch) in [
+                ("forest", "Forest", hex(0x1E7A3E)),
+                ("ocean", "Ocean", hex(0x1D6FD8)),
+                ("cherry", "Cherry", hex(0xC93B76)),
+                ("amber", "Amber", hex(0xC47A14)),
+                ("violet", "Violet", hex(0x6D45C7)),
+                (&custom, "Custom", hex(u32::from_be_bytes([0, own[0], own[1], own[2]]))),
+            ] {
+                let bw = u.measure(label, 14.0, true) + 42.0;
+                if ax + bw > x + iw + 6.0 {
+                    ax = x;
+                    y += 42.0;
+                }
+                let b = r(ax, y + 28.0, bw, 38.0);
+                let on = self.store.settings.accent == val;
+                let k = id(&format!("accent {label}"));
+                let (hover, _, chosen) = u.hit(k, b);
+                if on || hover {
+                    u.fill(b, 12.0, t.sunk);
+                }
+                u.fill(r(b.x + 12.0, b.y + 13.0, 12.0, 12.0), 6.0, swatch);
+                u.text(label, b.x + 30.0, b.y + 10.0, bw - 34.0, 14.0, on, if on { t.ink } else { t.soft });
+                u.focus_ring(k, b, 12.0);
+                if chosen {
+                    self.store.settings.accent = val.into();
+                    self.save();
+                }
+                ax += bw + 6.0;
             }
-            let b = r(ax, y + 28.0, bw, 38.0);
-            let on = self.store.settings.accent == val;
-            let k = id(&format!("accent {label}"));
-            let (hover, _, chosen) = u.hit(k, b);
-            if on || hover {
-                u.fill(b, 12.0, t.sunk);
+            y += 80.0;
+            if self.store.settings.accent.starts_with('#') {
+                let was = self.accent.held();
+                let changed = self.accent.show(u, r(x, y, iw, 120.0));
+                if changed {
+                    self.store.settings.accent = format!("#{}", self.accent.code());
+                }
+                // Not on every step of a drag.
+                if (changed || was) && !self.accent.held() {
+                    self.save();
+                }
+                y += 212.0;
             }
-            u.fill(r(b.x + 12.0, b.y + 13.0, 12.0, 12.0), 6.0, swatch);
-            u.text(label, b.x + 30.0, b.y + 10.0, bw - 34.0, 14.0, on, if on { t.ink } else { t.soft });
-            u.focus_ring(k, b, 12.0);
-            if chosen {
-                self.store.settings.accent = val.into();
-                self.save();
-            }
-            ax += bw + 6.0;
         }
-        y += 80.0;
-        if self.store.settings.accent.starts_with('#') {
-            let was = self.accent.held();
-            let changed = self.accent.show(u, r(x, y, iw, 120.0));
-            if changed {
-                self.store.settings.accent = format!("#{}", self.accent.code());
-            }
-            // Not on every step of a drag.
-            if (changed || was) && !self.accent.held() {
-                self.save();
-            }
-            y += 212.0;
-        }
-
-        u.text("Sky time of day", x, y + 4.0, iw, 15.0, true, t.ink);
-        let mut tx = x;
-        for (val, label) in [("live", "Live clock"), ("day", "Day"), ("sunset", "Sunset"), ("night", "Night")] {
-            let bw = u.measure(label, 14.0, true) + 28.0;
-            if self.choice(u, label, r(tx, y + 28.0, bw, 38.0), self.store.settings.time_of_day == val) {
-                self.store.settings.time_of_day = val.into();
-                self.save();
-            }
-            tx += bw + 8.0;
-        }
-        y += 82.0;
 
         let s = self.store.settings.clone();
-        for (key, words, more, on) in [
+        y = self.switches(u, v, y, &[
             ("borderless", "Borderless window", if s.borderless { "Overgrove's own buttons, in the top row" } else { "The title bar of Windows" }, s.borderless),
-            ("motion", "Motion", if s.motion { "The world moves" } else { "Everything holds still" }, s.motion),
-            ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
-            ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
-            ("gpu accel", "GPU acceleration", if s.gpu_acceleration { "Hardware D3D11 rendering" } else { "Software WARP rendering" }, s.gpu_acceleration),
-            ("optimize", "Performance optimization", if s.optimize { "Less memory, and rests when unused or on battery" } else { "Always at full speed, with more memory" }, s.optimize),
-            ("recent worlds", "Show recent worlds on Home", "Quick-play cards for your latest worlds", s.show_recent_worlds),
+            ("recent worlds", "Recent worlds on Home", "Quick-play cards for your latest worlds", s.show_recent_worlds),
             ("compact instances", "Compact instance list", "Fit more instances on screen at once", s.compact_instances),
-        ] {
+        ]);
+        u.clip_to(None);
+        u.set_height("settings look", y - v.y + off);
+    }
+    fn switches(&mut self, u: &mut Ui, v: Rect, mut y: f32, all: &[(&str, &str, &str, bool)]) -> f32 {
+        for &(key, words, more, on) in all {
             if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
                 let s = &mut self.store.settings;
-                match key {
-                    "borderless" => s.borderless = !on,
-                    "motion" => s.motion = !on,
-                    "weather" => s.weather = !on,
-                    "animals" => s.animals = !on,
-                    "optimize" => s.optimize = !on,
-                    "gpu accel" => s.gpu_acceleration = !on,
-                    "recent worlds" => s.show_recent_worlds = !on,
-                    _ => s.compact_instances = !on,
-                }
+                *match key {
+                    "default fullscreen" => &mut s.default_fullscreen,
+                    "skin in game" => &mut s.skin_in_game,
+                    "borderless" => &mut s.borderless,
+                    "recent worlds" => &mut s.show_recent_worlds,
+                    "compact instances" => &mut s.compact_instances,
+                    "motion" => &mut s.motion,
+                    "weather" => &mut s.weather,
+                    "animals" => &mut s.animals,
+                    "trophies" => &mut s.trophies,
+                    "optimize" => &mut s.optimize,
+                    "gpu accel" => &mut s.gpu_acceleration,
+                    "updates on" => &mut s.updates,
+                    _ => unreachable!("{key} has no setting"),
+                } = !on;
                 self.save();
             }
             y += 58.0;
         }
+        y
+    }
+    fn island_part(&mut self, u: &mut Ui, v: Rect) {
+        let t = u.theme;
+        let tall = u.last_height("settings island");
+        let off = u.scroll("settings part", v, tall);
+        u.clip_to(Some(v));
+        let (x, iw) = (v.x + 12.0, v.w - 34.0);
+        let mut y = v.y - off;
+        if self.party().is_some() {
+            u.text("Sky time of day", x, y + 4.0, iw, 15.0, true, t.ink);
+            u.text("Always evening with the New Year theme", x, y + 26.0, iw, 13.5, false, t.soft);
+            y += 62.0;
+        } else {
+            u.text("Sky time of day", x, y + 4.0, iw, 15.0, true, t.ink);
+            let mut tx = x;
+            for (val, label) in [("live", "Live clock"), ("day", "Day"), ("sunset", "Sunset"), ("night", "Night")] {
+                let bw = u.measure(label, 14.0, true) + 28.0;
+                if self.choice(u, label, r(tx, y + 28.0, bw, 38.0), self.store.settings.time_of_day == val) {
+                    self.store.settings.time_of_day = val.into();
+                    self.save();
+                }
+                tx += bw + 8.0;
+            }
+            y += 82.0;
+        }
+
+        let s = self.store.settings.clone();
+        y = self.switches(u, v, y, &[
+            ("motion", "Motion", if s.motion { "The world moves" } else { "Everything holds still" }, s.motion),
+            ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
+            ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
+            ("trophies", "Trophies", "Things you have done stand on your island", s.trophies),
+        ]);
         u.clip_to(None);
-        u.set_height("settings appearance", y - v.y + off);
+        u.set_height("settings island", y - v.y + off);
+    }
+    fn overgrove_part(&mut self, u: &mut Ui, v: Rect) {
+        let t = u.theme;
+        let tall = u.last_height("settings overgrove");
+        let off = u.scroll("settings part", v, tall);
+        u.clip_to(Some(v));
+        let (x, iw) = (v.x + 12.0, v.w - 34.0);
+        let mut y = v.y - off;
+        let s = self.store.settings.clone();
+        y = self.switches(u, v, y, &[
+            ("optimize", "Performance optimization", if s.optimize { "Less memory, and rests when unused or on battery" } else { "Always at full speed, with more memory" }, s.optimize),
+            ("gpu accel", "Use the graphics card", if s.gpu_acceleration { "Turn off only if Overgrove looks broken" } else { "The processor draws everything, which is slower" }, s.gpu_acceleration),
+            ("updates on", "Look for updates to Overgrove", "Once each time it opens", s.updates),
+        ]);
+        if !config::DISCORD_APP.is_empty() {
+            u.text("Show in Discord", x, y + 10.0, iw, 15.0, true, t.ink);
+            let mut bx = x;
+            for (label, on, name) in [("Nothing", false, false), ("What I'm doing", true, false), ("With my name", true, true)] {
+                let bw = u.measure(label, 15.0, true) + 28.0;
+                if self.choice(u, label, r(bx, y + 36.0, bw, 38.0), s.discord == on && (!on || s.discord_username == name)) {
+                    (self.store.settings.discord, self.store.settings.discord_username) = (on, name);
+                    self.save();
+                }
+                bx += bw + 8.0;
+            }
+            y += 86.0;
+        }
+        if u.button("data", r(x, y + 6.0, 180.0, 42.0), Kind::Quiet, Some("folder"), "Overgrove's files", "", true) {
+            win::open(&self.store.root);
+        }
+        y += 58.0;
+        u.clip_to(None);
+        u.set_height("settings overgrove", y - v.y + off);
     }
     fn accounts_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
@@ -368,24 +426,13 @@ impl App {
         u.clip_to(None);
         u.set_height("accounts", y + 58.0 - v.y + off);
     }
-    fn privacy_part(&mut self, u: &mut Ui, v: Rect) {
+    fn about_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
-        let tall = u.last_height("privacy");
+        let tall = u.last_height("settings about");
         let off = u.scroll("settings part", v, tall);
         u.clip_to(Some(v));
         let (x, iw) = (v.x + 12.0, v.w - 34.0);
-        let mut y = v.y - off;
-        for (head, words) in PRIVACY {
-            u.text(head, x, y, iw, 15.0, true, t.ink);
-            y += 24.0 + u.block(words, x, y + 22.0, iw, 14.0, false, t.soft) + 16.0;
-        }
-        u.clip_to(None);
-        u.set_height("privacy", y - v.y + off);
-    }
-    fn about_part(&mut self, u: &mut Ui, v: Rect) {
-        let t = u.theme;
-        let (x, iw) = (v.x + 12.0, v.w - 24.0);
-        let mut y = v.y + 4.0;
+        let mut y = v.y + 4.0 - off;
         u.icon("mark", x, y, 44.0, t.ink);
         u.text("Overgrove", x + 58.0, y + 1.0, iw, 20.0, true, t.ink);
         u.text(&format!("Version {}", config::VERSION), x + 58.0, y + 26.0, iw, 14.0, false, t.soft);
@@ -412,7 +459,13 @@ impl App {
             win::browse(&format!("https://github.com/{}", config::REPOSITORY));
         }
         y += 66.0;
-        u.block("Open source under the GNU GPL, version 3. The Inter typeface is under the SIL Open Font License. Forge is made by LexManos, who takes support at patreon.com/LexManos.\n\nNot an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Minecraft's textures are Mojang's and come from Mojang's own files.", x, y, iw, 13.0, false, t.soft);
+        for (head, words) in PRIVACY {
+            u.text(head, x, y, iw, 15.0, true, t.ink);
+            y += 24.0 + u.block(words, x, y + 22.0, iw, 14.0, false, t.soft) + 16.0;
+        }
+        y += u.block("Open source under the GNU GPL, version 3. The Inter typeface is under the SIL Open Font License. Forge is made by LexManos, who takes support at patreon.com/LexManos.\n\nNot an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Minecraft's textures are Mojang's and come from Mojang's own files.", x, y, iw, 13.0, false, t.soft) + 12.0;
+        u.clip_to(None);
+        u.set_height("settings about", y - v.y + off);
     }
 
     pub(super) fn report(&mut self, crash: Option<String>) {
@@ -472,11 +525,17 @@ impl App {
             self.say("Close the game first, then update.");
             return;
         }
+        if self.hosting_holds_update() {
+            return;
+        }
         let dir = self.store.root.join("cache");
         self.job("update", &format!("Overgrove {}", n.version), move |tick| update::fetch(&n, &dir, tick), |a, file| {
             // A game may have been started while it downloaded: restarting now would cut it off.
             if a.launch.is_some() || !a.background_runs.is_empty() {
                 a.say("The update is downloaded. Close the game, then press Update again.");
+                return;
+            }
+            if a.hosting_holds_update() {
                 return;
             }
             match update::swap(&file) {

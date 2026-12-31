@@ -2,7 +2,7 @@
 
 # Overgrove
 
-Overgrove is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and rests at under 25 MB of memory.
+Overgrove is an open-source Minecraft launcher under 10 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, opens Bedrock, and rests at under 25 MB of memory.
 
 The islands have animals and weather, and you can rebuild them block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
@@ -14,10 +14,17 @@ The islands have animals and weather, and you can rebuild them block by block. D
 
 ![The home page](docs/home.png)
 
+## Happy New Year 2027
+
+![The New Year theme: 2027 in glowing blocks, fireworks, lanterns and party hats](docs/new-year.png)
+
+Versions 0.2.0 to 0.2.2 have a New Year theme, with a countdown and a firework show at midnight. From 30 January to 13 February it turns red and gold for the Lunar New Year. It is off until you turn it on, in Settings, Look.
+
 ## What it does
 
 - **Instances** for releases, snapshots, pre-releases, experiments, betas and alphas, with Fabric, Quilt, Forge and NeoForge. Java is fetched for you.
 - **Horizon**, the open-source Rust remake of the game, with its own mod library and a choice of versions. It needs an account that owns Minecraft: it has no demo.
+- **Bedrock:** opens your own Minecraft for Windows, backs up its worlds, and adds add-ons from a file.
 - **Modrinth inside:** mods, resource packs, shaders, data packs and modpacks, with every filter, held to the version and loader of the instance.
 - **Optimize** adds well-known performance mods and a sensible amount of memory, and can undo it.
 - **Skins:** a wardrobe, one-click outfits, a skin editor that paints on the player, and skins by player name.
@@ -25,7 +32,12 @@ The islands have animals and weather, and you can rebuild them block by block. D
 - **Safe updates:** read what's new first, go back to an earlier setup with one click, and move an instance to another Minecraft version with a backup.
 - **Find the broken mod:** a few starts of the game tell you which mod breaks it.
 - **Sharing:** a code gives a friend the same mods and settings.
-- **Care:** world backups, screenshots, a log that explains common crashes, repair, mod lists.
+- **Your worlds:** a map of each one, a piece of a world as your island in one click, and its backups as a timeline you can go back in.
+- **Trophies** appear on the island for what you have done in your worlds.
+- **Host for friends:** Minecraft's own server for an instance in one click, and an invite code that sets a friend up with the same version and mods.
+- **Photo mode:** pose your player on the island and save a picture.
+- **Find anything** with Ctrl+K, and copy worlds, controls and settings from one instance to another.
+- **Care:** automatic backups, screenshots, a log that explains common crashes, repair, mod lists.
 - **Close at hand:** taskbar list, desktop shortcuts, servers, Realms and recent worlds on Home, and a card with your time in Minecraft.
 - Several accounts, Discord status, screen reader support, five text sizes, your own accent colour, automatic updates.
 
@@ -53,7 +65,7 @@ You need [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
 cargo build --release
 ```
 
-The result is `target\x86_64-pc-windows-msvc\release\overgrove.exe`. If you publish your own version, put your own Microsoft app ID, Discord app ID and repository in [`src/config.rs`](src/config.rs). [`DESIGN.md`](DESIGN.md) explains how the program is put together.
+The result is `target\x86_64-pc-windows-msvc\release\overgrove.exe`. If you publish your own version, put your own Microsoft app ID and repository in [`src/config.rs`](src/config.rs), and set `OVERGROVE_DISCORD_APP` to your own Discord app ID when you build. [`DESIGN.md`](DESIGN.md) explains how the program is put together.
 
 ## Privacy
 

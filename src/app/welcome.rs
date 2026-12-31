@@ -86,9 +86,7 @@ impl App {
             }
         }
         if self.fetching {
-            let b = r(x, y + 14.0, iw, 8.0);
-            u.fill(b, 4.0, t.sunk);
-            u.fill(r(b.x, b.y, (iw * self.fetched).max(8.0), 8.0), 4.0, t.leaf);
+            self.textures_bar(u, x, y + 14.0, iw);
         }
         if done {
             if u.button("open it", r(x, foot, iw, 52.0), Kind::Primary, None, "Open Overgrove", "", true) {

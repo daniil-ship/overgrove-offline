@@ -1,5 +1,6 @@
 //! New versions of Overgrove, from its GitHub releases.
 use crate::{config::{REPOSITORY, VERSION}, net};
+use overgrove_core::amount;
 use serde::Deserialize;
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
@@ -46,7 +47,7 @@ fn pick(r: Release) -> Option<Newer> {
 }
 pub fn fetch(n: &Newer, dir: &Path, tick: &(dyn Fn(&str, f32) -> bool + Sync)) -> Result<PathBuf, String> {
     let to = dir.join(format!("Overgrove {}.exe", n.version));
-    net::download(&n.url, &to, "", &|b| tick("Downloading", b as f32 / n.size.max(1) as f32))?;
+    net::download(&n.url, &to, "", &|b| tick(&format!("Downloading{}", amount(b, n.size)), b as f32 / n.size.max(1) as f32))?;
     tick("Checking the download", 1.0);
     let b = fs::read(&to).map_err(|e| format!("The update could not be read: {e}"))?;
     if sha256(&b).as_deref() != Some(&n.sha256) || !b.starts_with(b"MZ") {

@@ -154,7 +154,7 @@ pub fn duplicate(store: &mut Store, id: &str, name: &str, progress: Progress) ->
     let from = store.root.join("instances").join(&old.id);
     let mut files = Vec::new();
     walk(&from, "", &mut files)?;
-    let skip = ["instance.json", "latest.log", "setups/", "hunt.json", "minecraft/logs/", "minecraft/crash-reports/"];
+    let skip = ["instance.json", "server/", "latest.log", "setups/", "hunt.json", "minecraft/logs/", "minecraft/crash-reports/"];
     files.retain(|f| !skip.iter().any(|s| f.rel.starts_with(s)) && !f.rel.ends_with("session.lock"));
     build(store, name, &old.version, old.loader, |i, dir| {
         let new = Instance { id: i.id.clone(), name: i.name.clone(), last_played: 0, total_seconds: 0, sessions: vec![], days: Default::default(), ..old.clone() };
@@ -540,7 +540,7 @@ fn import_mrpack(store: &mut Store, zip: &mut Zip, progress: Progress) -> Result
         let report = |n: i64| {
             let all = done.fetch_add(n as u64, Relaxed).wrapping_add(n as u64);
             // Downloads are the slow part: most of the bar.
-            if !progress("Downloading the pack's files", 0.9 * (all as f32 / total.max(1) as f32).min(1.0)) {
+            if !progress(&format!("Downloading the pack's files{}", net::amount(all, total)), 0.9 * (all as f32 / total.max(1) as f32).min(1.0)) {
                 cancel.store(true, Relaxed);
             }
         };
@@ -570,6 +570,9 @@ fn import_mrpack(store: &mut Store, zip: &mut Zip, progress: Progress) -> Result
 fn import_overgrove(store: &mut Store, zip: &mut Zip, progress: Progress) -> Result<Instance, String> {
     let saved: Value = serde_json::from_str(&entry_text(zip, "overgrove.json")?).map_err(|_| "That Overgrove export is damaged.")?;
     let old: Instance = serde_json::from_value(saved["instance"].clone()).map_err(|_| "That Overgrove export is damaged.")?;
+    if old.loader == Loader::Bedrock {
+        return Err("That file is for Bedrock, which needs no export: its worlds stay in the game.".into());
+    }
     let content = entry_names(zip).iter().any(|n| n == "content.json").then(|| entry_text(zip, "content.json")).transpose()?;
     let island = entry_names(zip).iter().any(|n| n == "island.json").then(|| entry_text(zip, "island.json")).transpose()?;
     build(store, &old.name, &old.version, old.loader, |i, dir| {

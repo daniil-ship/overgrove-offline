@@ -3,6 +3,7 @@ use crate::{config::VERSION, win};
 use std::{env, fs, path::{Path, PathBuf}, process::Command};
 use windows::{
     Win32::{
+        Storage::FileSystem::*,
         System::Registry::*,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
@@ -45,7 +46,39 @@ pub fn installed() -> bool {
     exe().exists()
 }
 
+/// The version written into a program file, as Windows shows it under Properties.
+fn version_of(file: &Path) -> Option<[u16; 3]> {
+    let file = HSTRING::from(file);
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&file, None);
+        let mut data = vec![0u8; size as usize];
+        if size == 0 || GetFileVersionInfoW(&file, None, size, data.as_mut_ptr().cast()).is_err() {
+            return None;
+        }
+        let (mut at, mut len) = (std::ptr::null_mut(), 0);
+        let found = VerQueryValueW(data.as_ptr().cast(), w!("\\"), &mut at, &mut len).as_bool();
+        let v = (found && len as usize >= size_of::<VS_FIXEDFILEINFO>()).then(|| std::ptr::read_unaligned(at as *const VS_FIXEDFILEINFO))?;
+        Some([(v.dwFileVersionMS >> 16) as u16, v.dwFileVersionMS as u16, (v.dwFileVersionLS >> 16) as u16])
+    }
+}
+pub fn parts(v: &str) -> [u16; 3] {
+    let mut n = v.split(['.', '-']).map(|n| n.parse().unwrap_or(0));
+    std::array::from_fn(|_| n.next().unwrap_or(0))
+}
+/// The installed Overgrove is newer than this file: an old download must not take its place.
+/// When its version can't be read, installing goes on as usual.
+pub fn newer_installed() -> bool {
+    version_of(&exe()).is_some_and(|v| v > parts(VERSION))
+}
+/// Opens the installed one with what this one was asked.
+pub fn open_newer() -> bool {
+    Command::new(exe()).args(env::args_os().skip(1)).env_remove("OVERGROVE_SETUP").spawn().is_ok()
+}
+
 pub fn install(start_menu: bool, desktop: bool) -> std::result::Result<(), String> {
+    if newer_installed() {
+        return Ok(());
+    }
     let me = env::current_exe().map_err(|e| e.to_string())?;
     let (dir, to) = (dir(), exe());
     let e = |e: std::io::Error| format!("Overgrove could not be copied to {}: {e}", dir.display());
@@ -130,5 +163,22 @@ pub fn uninstall(data: &Path) {
     let _ = fs::remove_dir(dir());
     if !quiet {
         unsafe { MessageBoxW(None, w!("Overgrove is removed."), w!("Uninstall Overgrove"), MB_OK | MB_ICONINFORMATION) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(parts("0.1.9") < parts("0.1.12") && parts("0.1.12") < parts("0.2.0"));
+        assert_eq!(parts("0.2.0-beta"), [0, 2, 0]);
+    }
+    #[test]
+    fn a_version_is_read_from_a_program_file_or_not_at_all() {
+        let system = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32").join("kernel32.dll");
+        assert!(version_of(&system).is_some_and(|v| v[0] >= 6));
+        assert!(version_of(Path::new("Cargo.toml")).is_none() && version_of(Path::new("no such file")).is_none());
     }
 }

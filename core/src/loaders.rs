@@ -82,6 +82,7 @@ fn entries(root: &Path, loader: Loader, mc: &str) -> Result<Vec<Entry>, String> 
         Loader::Vanilla => Vec::new(),
         // Already in order.
         Loader::Horizon => return Ok(crate::launch::horizon::builds(root)?.iter().filter(|b| b.1 == mc).map(|b| entry(&b.0, &b.0, true)).collect()),
+        Loader::Bedrock => return Ok(vec![]),
         Loader::Fabric | Loader::Quilt => {
             let api = if loader == Loader::Fabric { "https://meta.fabricmc.net/v2" } else { "https://meta.quiltmc.org/v3" };
             let path = meta_dir.join(format!("{}-loaders-{mc}.json", loader.slug()));
@@ -162,7 +163,7 @@ struct Data {
 pub(crate) struct Install {
     name: String,
     mc: String,
-    installer: PathBuf,
+    pub(crate) installer: PathBuf,
     /// Libraries the processors run with.
     pub libraries: Vec<Library>,
     data: HashMap<String, Data>,

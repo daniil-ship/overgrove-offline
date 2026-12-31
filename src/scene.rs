@@ -3,7 +3,7 @@
 //! The rule that ties all motion together: change starts at the player's feet and travels outward as a ring.
 //! Another instance rebuilds the ground along that ring, the wardrobe draws the ring in and builds a dressing
 //! room out from the player instead, missing files arrive by minecart, and Play sends obsidian up through it to build a real portal.
-use crate::{life::Fall, math::*};
+use crate::{life::Fall, math::*, party::Look};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
@@ -95,8 +95,52 @@ struct Cart {
     leaving: bool,
 }
 
+/// The photo camera and pose. While it is here it takes over from the page.
+#[derive(Default)]
+pub struct Cam {
+    pub room: bool,
+    pub pose: usize,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+    pub hour: Option<f32>,
+    pub sky: Option<Option<Fall>>,
+    /// The first free height of every column of the island, so the camera stays out of the ground.
+    pub tops: Vec<i8>,
+}
+impl Cam {
+    /// Turns round the player and comes closer, never past the walls of the room or under the ground.
+    pub fn turn(&mut self, [yaw, pitch]: [f32; 2], nearer: f32) {
+        self.yaw += yaw;
+        self.pitch += pitch;
+        self.dist += nearer;
+        if self.room {
+            (self.yaw, self.pitch, self.dist) = (self.yaw.clamp(-35.0, 35.0), self.pitch.clamp(-2.0, 28.0), self.dist.clamp(5.0, 9.5));
+        } else {
+            (self.pitch, self.dist) = (self.pitch.clamp(0.0, 55.0), self.dist.clamp(4.0, 18.0));
+        }
+    }
+    /// How far the eye can be from its mark before something solid is in the way.
+    fn clear(&self, mark: V3, way: V3) -> f32 {
+        let mut d = 0.5;
+        while d < self.dist {
+            let p = [0, 1, 2].map(|i| mark[i] + way[i] * d);
+            let [x, z] = [p[0], p[2]].map(|v| v.floor() as i32 + 16);
+            let top = (!self.room && (0..33).contains(&x) && (0..33).contains(&z)).then(|| self.tops.get((z * 33 + x) as usize)).flatten();
+            if top.is_some_and(|t| p[1] < *t as f32 + 0.25) {
+                return (d - 0.25).max(2.5);
+            }
+            d += 0.25;
+        }
+        self.dist
+    }
+}
+
 pub struct Scene {
     pub page: Page,
+    pub photo: Option<Cam>,
+    /// Part of the view being drawn for a large picture: half width, half height and centre, in tangents.
+    pub crop: Option<[f32; 4]>,
     pub act: Act,
     pub progress: f32,
     pub motion: bool,
@@ -158,6 +202,14 @@ pub struct Scene {
     pub weather: Option<Fall>,
     pub falling: (Fall, f32),
     pub animals: bool,
+    /// The trophies to stand on the island, a bit each.
+    pub trophies: u16,
+    /// The New Year look, and whether it is midnight.
+    pub party: Option<(Look, bool)>,
+    /// Whether there is room for the number in the sky over Home.
+    pub number: bool,
+    /// Seconds since the portal was lit.
+    pub confetti: f32,
 }
 
 impl Scene {
@@ -165,8 +217,8 @@ impl Scene {
         let i = shift([0.0; 3]);
         Scene {
             page: Page::Home, act: Act::Idle, progress: 0.0, motion, hour: 12.0, pointer: [0.0; 2], turn: 0.0, size: [1280.0, 800.0], clock: 0.0,
-            biome: biome.into(), biome_style: biome.into(), slim: false, hold: false, preview_pose: PreviewPose::Idle, preview_paused: false, preview_clock: 0.4, island_edit: false, orbit_yaw: -35.0, orbit_pitch: 28.0, orbit_dist: 48.0, orbit_target: [0.5, 0.5, 0.0], spawn: [0.5, 0.0, 0.5], old: None, wave: 1e3, closing: false, curtain: 0.0, loading: None, cart: None, pile: vec![], track: 0.0, s: Springs::default(), pose: Pose::Idle, pose_for: 0.0, act_for: 0.0, joints: [0.0; 12], cape_angle: 9.0, fresh: true,
-            now_ring: [0.0, -10.0], old_ring: [0.0, 1e3], eye: [0.0; 3], eye_turn: [0.0; 2], limbs: [i; 6], cape: i, tool: None, player_visible: true, built: 0.0, lit: 0.0, glow: 0.0, fill: 0.0, painted: 0.0, weather: None, falling: (Fall::Rain, 0.0), animals: true,
+            photo: None, crop: None, biome: biome.into(), biome_style: biome.into(), slim: false, hold: false, preview_pose: PreviewPose::Idle, preview_paused: false, preview_clock: 0.4, island_edit: false, orbit_yaw: -35.0, orbit_pitch: 28.0, orbit_dist: 48.0, orbit_target: [0.5, 0.5, 0.0], spawn: [0.5, 0.0, 0.5], old: None, wave: 1e3, closing: false, curtain: 0.0, loading: None, cart: None, pile: vec![], track: 0.0, s: Springs::default(), pose: Pose::Idle, pose_for: 0.0, act_for: 0.0, joints: [0.0; 12], cape_angle: 9.0, fresh: true,
+            now_ring: [0.0, -10.0], old_ring: [0.0, 1e3], eye: [0.0; 3], eye_turn: [0.0; 2], limbs: [i; 6], cape: i, tool: None, player_visible: true, built: 0.0, lit: 0.0, glow: 0.0, fill: 0.0, painted: 0.0, weather: None, falling: (Fall::Rain, 0.0), animals: true, trophies: 0, party: None, number: true, confetti: 99.0,
         }
     }
 
@@ -182,7 +234,7 @@ impl Scene {
     }
 
     pub fn wardrobe(&self) -> bool {
-        self.page == Page::Skins
+        self.photo.as_ref().map_or(self.page == Page::Skins, |c| c.room)
     }
     /// How far the dressing room has been built, for the shader, and as a part of the whole.
     pub fn room_ring(&self) -> f32 {
@@ -263,7 +315,10 @@ impl Scene {
         let was = std::mem::replace(&mut self.act, act);
         self.act_for = 0.0;
         match act {
-            Act::Light => self.act_out(Pose::Strike, 0.8),
+            Act::Light => {
+                self.confetti = -0.7; // when the spark lands
+                self.act_out(Pose::Strike, 0.8);
+            }
             Act::Idle if was == Act::Build => self.act_out(Pose::Slump, 1.1), // it did not work out
             Act::Idle => self.act_out(Pose::Land, 0.35),
             _ => {}
@@ -324,6 +379,10 @@ impl Scene {
         self.painted = if now || !self.motion { 1e3 } else { 0.01 };
     }
     pub fn step(&mut self, dt: f32) {
+        if let Some(c) = &self.photo {
+            self.hour = c.hour.unwrap_or(self.hour);
+            self.weather = c.sky.unwrap_or(self.weather);
+        }
         if self.painted > 0.0 && self.painted < 1e3 {
             self.painted += dt * (7.0 + self.painted * 1.1);
             if self.painted > 60.0 {
@@ -360,6 +419,7 @@ impl Scene {
                 self.s.step(dt / n);
             }
             self.clock += dt;
+            self.confetti += dt;
             if !self.preview_paused {
                 self.preview_clock += dt;
             }
@@ -443,7 +503,14 @@ impl Scene {
             Pose::Show => (p[0], p[1], p[2], p[4], p[6], p[9]) = (look[1] * 10.0, look[0] * 18.0, 0.0, 9.0, -9.0, 0.0),
             Pose::Slump => p = [28.0, (t * 7.0).sin() * 9.0, 0.0, 6.0, 4.0, 6.0, -4.0, 0.0, 0.0, 0.0, 9.0, 0.0],
         }
-        let k = 1.0 - (-dt * if matches!(pose, Pose::Walk | Pose::Run | Pose::Strike) { 20.0 } else { 9.0 }).exp();
+        // Photo poses come with their own turn of the arms.
+        let mut inward = [0.0; 2];
+        if let Some(c) = &self.photo {
+            let q = crate::app::photo::joints(c.pose, t);
+            p.copy_from_slice(&q[..12]);
+            inward = [q[12], q[13]];
+        }
+        let k = 1.0 - (-dt * if self.photo.is_some() && self.photo.as_ref().is_some_and(|c| c.pose == 3) { 40.0 } else if matches!(pose, Pose::Walk | Pose::Run | Pose::Strike) { 20.0 } else { 9.0 }).exp();
         for (j, p) in self.joints.iter_mut().zip(p) {
             *j += (p - *j) * k;
         }
@@ -451,17 +518,24 @@ impl Scene {
         const PX: f32 = 1.8 / 32.0;
         let at = |x: f32, y: f32| shift([x * PX, y * PX, 0.0]);
         let px = scale(PX, PX, PX);
-        let face = if self.act == Act::Idle && moving && self.page == Page::Home { dx.atan2(dz).to_degrees() } else { s.face.x };
+        let face = if let Some(c) = &self.photo {
+            // A run only shows from the side.
+            if c.pose == 3 { 45.0 } else { -10.0 }
+        } else if self.act == Act::Idle && moving && self.page == Page::Home {
+            dx.atan2(dz).to_degrees()
+        } else {
+            s.face.x
+        };
         let base_y = if self.act == Act::Idle { self.spawn[1] } else { 0.0 };
         let root = turn(0.0, face, 0.0) * shift([s.px.x, base_y + s.hop.x.max(0.0) + j[11], s.pz.x]);
         let torso = turn(j[10], j[9], 0.0) * at(0.0, 12.0) * root;
         let arm = if self.slim { 5.5 } else { 6.0 };
-        let arm_r = turn(-j[3], 0.0, -j[4]) * at(-arm, 10.0) * torso;
+        let arm_r = turn(-j[3], inward[0], -j[4]) * at(-arm, 10.0) * torso;
         self.limbs = [
             px * turn(j[0], j[1], j[2]) * at(0.0, 12.0) * torso,
             px * at(0.0, 6.0) * torso,
             px * arm_r,
-            px * turn(-j[5], 0.0, -j[6]) * at(arm, 10.0) * torso,
+            px * turn(-j[5], inward[1], -j[6]) * at(arm, 10.0) * torso,
             px * turn(-j[7], 0.0, -1.2) * at(-2.0, 12.0) * root,
             px * turn(-j[8], 0.0, 1.2) * at(2.0, 12.0) * root,
         ];
@@ -471,6 +545,10 @@ impl Scene {
             Pose::Run => 38.0 + (t * 14.5).sin().abs() * 10.0,
             _ => 12.0,
         };
+        let cape_target = match &self.photo {
+            Some(c) => [9.0, 9.0, 52.0, 48.0, 8.0, 8.0, 34.0, 22.0][c.pose % 8],
+            None => cape_target,
+        };
         self.cape_angle += (cape_target - self.cape_angle) * k;
         self.cape = px * turn(self.cape_angle, 0.0, 0.0) * shift([0.0, 11.5 * PX, -2.8 * PX]) * torso;
         self.tool = (self.act == Act::Light).then(|| scale(0.55, 0.55, 0.55) * turn(0.0, 90.0, 40.0) * shift([0.0, -10.0 * PX, 5.0 * PX]) * arm_r);
@@ -479,6 +557,17 @@ impl Scene {
 
     fn place_camera(&mut self) {
         let s = &self.s;
+        if let Some(c) = &self.photo {
+            let sat = if c.pose == 2 { 0.45 } else { 0.0 };
+            let mark = [s.px.x, self.spawn[1] + 1.1 - sat, s.pz.x];
+            let (yaw, pitch) = (c.yaw.to_radians(), c.pitch.to_radians());
+            let way = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+            let d = c.clear(mark, way);
+            self.eye = [0, 1, 2].map(|i| mark[i] + way[i] * d);
+            self.eye[1] = self.eye[1].max(self.spawn[1] + 0.3);
+            self.eye_turn = [-c.pitch, c.yaw];
+            return;
+        }
         let idle = (self.motion && self.act == Act::Idle && !self.wardrobe()) as i32 as f32;
         let yaw = (s.yaw.x + if self.wardrobe() { 0.0 } else { s.lx.x * 3.2 } + (self.clock * 0.16).sin() * 1.6 * idle).to_radians();
         let pitch = (s.pitch.x + s.ly.x * 1.6).to_radians();
@@ -513,11 +602,14 @@ impl Scene {
     }
     /// Nothing nearer than this is ever in view, which lets a small depth buffer stay exact.
     pub fn near(&self) -> f32 {
+        if let Some(c) = &self.photo {
+            return (c.dist * 0.12).max(0.3);
+        }
         ((self.s.dist.x - 1.0) * 0.35).max(0.2)
     }
     /// Only water, clouds and breathing are moving.
     pub fn calm(&self) -> bool {
-        !(0.001..999.0).contains(&self.painted) && self.act == Act::Idle && self.old.is_none() && !self.closing && self.curtain == 0.0 && self.loading.is_none() && self.track == 0.0 && self.pose_for < -0.5 && self.s.still()
+        !self.photo.as_ref().is_some_and(|c| self.motion && matches!(c.pose, 1 | 3 | 7)) && !(0.001..999.0).contains(&self.painted) && self.act == Act::Idle && self.old.is_none() && !self.closing && self.curtain == 0.0 && self.loading.is_none() && self.track == 0.0 && self.pose_for < -0.5 && self.s.still()
     }
 
     /// Every block stands for a part of the files that is really here, so a slow download means a waiting track.

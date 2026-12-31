@@ -70,7 +70,7 @@ pub(crate) fn jar_path(root: &Path, id: &str) -> PathBuf {
     root.join("versions").join(id).join(format!("{id}.jar"))
 }
 
-pub fn client_jar(root: &Path, version: Option<&str>, tick: &dyn Fn(f32)) -> Result<PathBuf, String> {
+pub fn client_jar(root: &Path, version: Option<&str>, tick: &dyn Fn(f32, u64)) -> Result<PathBuf, String> {
     if version.is_none() {
         // The biggest one is the newest, near enough, and has the most textures.
         let any = fs::read_dir(root.join("versions"))
@@ -98,7 +98,7 @@ pub fn client_jar(root: &Path, version: Option<&str>, tick: &dyn Fn(f32)) -> Res
         net::download(&job, &AtomicBool::new(false), &|n| {
             let all = got.get() + n;
             got.set(all);
-            tick((all as f32 / job.size.max(1) as f32).clamp(0.0, 1.0));
+            tick((all as f32 / job.size.max(1) as f32).clamp(0.0, 1.0), job.size);
         })?;
     }
     Ok(jar)
@@ -124,7 +124,7 @@ fn vanilla(root: &Path, id: &str) -> Result<Version, String> {
 pub(crate) fn resolve(root: &Path, mc: &str, loader: Loader, loader_version: Option<&str>, cancel: &AtomicBool) -> Result<(Version, Option<Install>), String> {
     let base = vanilla(root, mc)?;
     let api = match loader {
-        Loader::Vanilla | Loader::Horizon => return Ok((base, None)),
+        Loader::Vanilla | Loader::Horizon | Loader::Bedrock => return Ok((base, None)),
         Loader::Fabric => "https://meta.fabricmc.net/v2",
         Loader::Quilt => "https://meta.quiltmc.org/v3",
         Loader::Forge | Loader::NeoForge => {
@@ -187,6 +187,7 @@ pub(crate) struct Arguments {
 #[derive(Deserialize)]
 pub(crate) struct VersionDownloads {
     pub client: Option<Artifact>,
+    pub server: Option<Artifact>,
 }
 #[derive(Deserialize, Clone)]
 pub(crate) struct Artifact {

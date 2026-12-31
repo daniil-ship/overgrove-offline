@@ -19,9 +19,12 @@ pub enum Loader {
     Forge,
     NeoForge,
     Horizon,
+    /// Not a loader but the other edition: Microsoft Store's game. `version` is then "Release" or "Preview".
+    Bedrock,
 }
 
 impl Loader {
+    /// Those for Java Edition.
     pub const ALL: [Loader; 6] = [Loader::Vanilla, Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge, Loader::Horizon];
 
     /// The name used in download APIs; empty for vanilla.
@@ -33,6 +36,7 @@ impl Loader {
             Loader::Forge => "forge",
             Loader::NeoForge => "neoforge",
             Loader::Horizon => "horizon",
+            Loader::Bedrock => "bedrock",
         }
     }
 
@@ -44,6 +48,7 @@ impl Loader {
             Loader::Forge => "Forge",
             Loader::NeoForge => "NeoForge",
             Loader::Horizon => "Horizon",
+            Loader::Bedrock => "Bedrock",
         }
     }
 }
@@ -143,6 +148,10 @@ pub struct Settings {
     pub skin_in_game: bool,
     /// "auto", "light", or "dark"
     pub theme_mode: String,
+    /// The New Year look, over `theme_mode`, while there is one.
+    pub party: bool,
+    /// The last New Year look that was offered.
+    pub party_offered: String,
     /// "forest", "ocean", "cherry", "amber", or "violet"
     pub accent: String,
     /// "live", "day", "sunset", or "night"
@@ -162,6 +171,7 @@ pub struct Settings {
     pub text_size: String,
     pub weather: bool,
     pub animals: bool,
+    pub trophies: bool,
     /// Keep a copy before an instance moves to another Minecraft version.
     pub back_up_first: bool,
     /// Overgrove's own buttons in its top row, in place of Windows' title bar.
@@ -184,6 +194,8 @@ impl Default for Settings {
             updates: true,
             skin_in_game: true,
             theme_mode: "auto".into(),
+            party: false,
+            party_offered: String::new(),
             accent: "forest".into(),
             time_of_day: "live".into(),
             show_recent_worlds: true,
@@ -198,6 +210,7 @@ impl Default for Settings {
             text_size: "normal".into(),
             weather: true,
             animals: true,
+            trophies: true,
             back_up_first: true,
             borderless: true,
             window: None,
@@ -237,7 +250,13 @@ impl Store {
             .flatten()
             .flatten()
             .filter_map(|e| {
-                let mut i: Instance = read_json(&e.path().join("instance.json"))?;
+                let file = e.path().join("instance.json");
+                // An older Overgrove sets aside an instance of a kind it doesn't know yet.
+                let aside = e.path().join("instance.json.broken");
+                if !file.exists() && fs::read(&aside).is_ok_and(|b| serde_json::from_slice::<Instance>(&b).is_ok()) {
+                    let _ = fs::rename(&aside, &file);
+                }
+                let mut i: Instance = read_json(&file)?;
                 i.id = e.file_name().into_string().ok()?;
                 Some(i)
             })
@@ -361,9 +380,9 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice(&bytes)
         .map_err(|_| {
-            let mut aside = path.as_os_str().to_owned();
-            aside.push(".broken");
-            let _ = fs::rename(path, aside);
+            // An earlier broken file may be the one worth saving, so none is written over.
+            let aside = (1..100).map(|n| PathBuf::from(format!("{}.broken{}", path.display(), if n == 1 { String::new() } else { format!("-{n}") }))).find(|p| !p.exists());
+            let _ = fs::rename(path, aside.unwrap_or_else(|| PathBuf::from(format!("{}.broken", path.display()))));
         })
         .ok()
 }

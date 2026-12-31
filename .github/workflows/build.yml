@@ -27,6 +27,7 @@ jobs:
       - run: cargo build --release --locked
         env:
           OVERGROVE_MICROSOFT_APP: ${{ secrets.OVERGROVE_MICROSOFT_APP }}
+          OVERGROVE_DISCORD_APP: ${{ secrets.OVERGROVE_DISCORD_APP }}
       - run: Copy-Item target/x86_64-pc-windows-msvc/release/overgrove.exe Overgrove.exe
       - uses: actions/upload-artifact@v4
         with:
