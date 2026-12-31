@@ -987,21 +987,32 @@ fn prepare_bedrock(s: &Shared, root: &Path, instance: &Instance) -> Result<Ready
 /// copy already installed is removed first, so a different version can take its place.
 fn install_appx(appx: &Path) -> Result<(), String> {
     let p = appx.display().to_string().replace('\'', "''");
+    // The script writes exactly one line: "OK" on success, or "FAIL <message>"
+    // on any caught error. We must read it even though PowerShell exits 0
+    // (a caught exception still counts as success), so a failed install is
+    // never mistaken for a good one — the old code only read stderr, which
+    // is empty here, so failures slipped through to a "install from Store" error.
     let script = format!(
-        "try {{ Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta -ErrorAction SilentlyContinue | Remove-AppxPackage -ForceApplicationShutdown -ErrorAction SilentlyContinue }} catch {{ }}\r\ntry {{ Add-AppxPackage -Path '{p}' -ForceApplicationShutdown }} catch {{ $_.Exception.Message }}"
+        "try {{ Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta -ErrorAction SilentlyContinue | Remove-AppxPackage -ForceApplicationShutdown -ErrorAction SilentlyContinue }} catch {{ }}\r\ntry {{ Add-AppxPackage -Path '{p}' -ForceApplicationShutdown; Write-Output \"OK\" }} catch {{ Write-Output \"FAIL $($_.Exception.Message)\" }}"
     );
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|e| format!("Couldn't run the installer: {e}"))?;
-    if !out.status.success() {
-        return Err("Couldn't install the Bedrock package. Turn on Developer Mode in Windows Settings (Privacy & security > For developers), then try again.".into());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    match combined.lines().map(str::trim).find(|l| l.starts_with("OK") || l.starts_with("FAIL")) {
+        Some(l) if l == "OK" => Ok(()),
+        Some(l) => {
+            let msg = l.strip_prefix("FAIL ").unwrap_or(l).trim();
+            if msg.is_empty() {
+                return Err("Couldn't install the Bedrock package. Turn on Developer Mode in Windows Settings (Privacy & security > For developers), then try again.".into());
+            }
+            Err(format!("Couldn't install the Bedrock package: {msg}. Turn on Developer Mode and try again."))
+        }
+        None => Err("Couldn't install the Bedrock package: the installer gave no result. Turn on Developer Mode and try again.".into()),
     }
-    let err = String::from_utf8_lossy(&out.stderr);
-    if let Some(msg) = err.lines().map(str::trim).find(|l| !l.is_empty()) {
-        return Err(format!("Couldn't install the Bedrock package: {msg}. Turn on Developer Mode and try again."));
-    }
-    Ok(())
 }
 
 /// Bedrock bytes as megabytes, for the progress lines.
@@ -1026,8 +1037,10 @@ fn find_bedrock_executable() -> Result<PathBuf, String> {
 }
 
 /// Best-effort: ask Windows where the Store package lives, then look for the game there.
+/// Covers both the Release package (Microsoft.MinecraftUWP) and the Preview one
+/// (Microsoft.MinecraftWindowsBeta).
 fn bedrock_via_powershell() -> Option<PathBuf> {
-    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP | Select-Object -First 1 -ExpandProperty InstallLocation)";
+    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Select-Object -First 1 -ExpandProperty InstallLocation)";
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
