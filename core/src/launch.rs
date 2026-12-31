@@ -156,7 +156,7 @@ impl Launch {
                     let who = Player::Offline { name: instance.name.clone(), uuid: String::new(), proof: Proof(()) };
                     play(&s, ready, &who)?;
                     return Ok(());
-                };
+                }
                 let who = who()?;
                 let ready = if instance.loader == crate::store::Loader::Horizon {
                     prepare_horizon(&s, &root, &instance, &who, join.as_deref())?
