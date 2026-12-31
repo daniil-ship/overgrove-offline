@@ -267,6 +267,21 @@ pub(crate) fn text(url: &str) -> Result<String, String> {
     AGENT.get(url).call().map_err(fail)?.body_mut().read_to_string().map_err(fail)
 }
 
+/// A small binary file such as a skin: read straight into memory.
+pub(crate) fn bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let fail = |e: ureq::Error| match e {
+        ureq::Error::StatusCode(c) => format!("Couldn't download it: the server answered {c}."),
+        e => format!("Couldn't reach the server. Check your internet connection and try again. ({e})"),
+    };
+    let mut response = AGENT.get(url).call().map_err(fail)?;
+    let mut data = Vec::new();
+    response.body_mut().take(limit + 1).read_to_end(&mut data).map_err(fail)?;
+    if data.len() > limit {
+        return Err("The file is too large.".into());
+    }
+    Ok(data)
+}
+
 /// A small metadata file: fetched fresh, or the copy on disk when offline.
 /// With a sha1, a matching copy on disk is used without asking the server.
 pub(crate) fn cached(url: &str, path: &Path, sha1: Option<&str>) -> Result<Vec<u8>, String> {
