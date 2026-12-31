@@ -225,6 +225,7 @@ pub fn download(
     let job = net::Job { url, path, sha1: Some(v.sha1.clone()), size: v.size };
     net::download(&job, cancel, on_bytes)?;
     Ok(job.path)
+}
 
 const CLOSE_FIRST: &str = "Minecraft Bedrock is running. Close it, then try again.";
 const NOT_OPENED: &str = "Minecraft Bedrock hasn't been opened yet. Play it once, then come back.";
