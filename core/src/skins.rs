@@ -1,4 +1,4 @@
-//! Skins and capes of Microsoft accounts.
+//! Skins and capes of Microsoft accounts, and skins of Ely.by accounts.
 
 use crate::{
     account::{self, SERVICES},
@@ -6,6 +6,9 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// Ely.by's public skin system, readable by player name.
+const ELY_SKIN: &str = "https://skinsystem.ely.by";
 
 #[derive(Clone, Debug)]
 pub struct Cape {
@@ -23,6 +26,18 @@ fn send(method: &str, root: &Path, id: &str, path: &str, body: Option<(&str, &[u
         (401, _) => Err("Your sign-in has expired. Sign in again.".into()),
         (code, _) => Err(format!("Mojang refused the change (error {code}).")),
     }
+}
+
+/// The skin an Ely.by account wears, read from Ely.by's skin system by name.
+pub fn ely_skin(name: &str) -> Result<Vec<u8>, String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 25 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("A player name has only letters, numbers and underscores.".into());
+    }
+    let bytes = net::bytes(&format!("{ELY_SKIN}/skins/{name}.png"), 1 << 20)
+        .map_err(|_| format!("Ely.by has no skin for {name}."))?;
+    check_skin(&bytes)?;
+    Ok(bytes)
 }
 
 /// A skin is a 64x64 (or old 64x32) PNG.

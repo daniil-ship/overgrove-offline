@@ -77,7 +77,7 @@ impl App {
             let a = if ok { 1.0 } else { 0.35 + 0.35 * (u.time * 3.0).sin().abs() * self.scene.motion as i32 as f32 };
             let was = u.alpha;
             u.alpha = if bad.is_some() { 1.0 } else { a };
-            u.icon(if bad.is_some() { "close" } else { "check" }, x, y, 22.0, if bad.is_some() { t.bad } else if ok { t.leaf } else { t.soft });
+            u.icon(if bad.is_some() { "close" } else { "check" }, x, y, 22.0, if bad.is_some() { t.bad } else if ok { t.leaf_ink } else { t.soft });
             u.alpha = was;
             u.text(words, x + 34.0, y + 1.0, iw - 34.0, 16.0, true, t.ink);
             y += 32.0;

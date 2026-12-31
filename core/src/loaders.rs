@@ -36,7 +36,7 @@ struct Entry {
 }
 
 /// Sorts "1.2.10" after "1.2.9", and a release after its betas.
-fn order(v: &str) -> (Vec<u64>, bool, Vec<u64>) {
+pub(crate) fn order(v: &str) -> (Vec<u64>, bool, Vec<u64>) {
     let numbers = |s: &str| s.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
     let (main, tail) = v.split_once('-').unwrap_or((v, ""));
     (numbers(main), tail.is_empty(), numbers(tail))
@@ -80,7 +80,8 @@ fn entries(root: &Path, loader: Loader, mc: &str) -> Result<Vec<Entry>, String> 
     let entry = |id: &str, full: &str, stable: bool| Entry { version: LoaderVersion { id: id.into(), stable }, full: full.into() };
     let mut list: Vec<Entry> = match loader {
         Loader::Vanilla => Vec::new(),
-        Loader::Horizon => vec![entry("nightly", "nightly", true)],
+        // Already in order.
+        Loader::Horizon => return Ok(crate::launch::horizon::builds(root)?.iter().filter(|b| b.1 == mc).map(|b| entry(&b.0, &b.0, true)).collect()),
         Loader::Fabric | Loader::Quilt => {
             let api = if loader == Loader::Fabric { "https://meta.fabricmc.net/v2" } else { "https://meta.quiltmc.org/v3" };
             let path = meta_dir.join(format!("{}-loaders-{mc}.json", loader.slug()));

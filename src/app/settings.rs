@@ -13,7 +13,7 @@ pub enum Part {
 const PRIVACY: [(&str, &str); 6] = [
     ("Overgrove keeps to this PC", "Your instances, worlds, skins, settings and logs are files in Overgrove's folder. There is no Overgrove server, no account with us, no statistics and no advertising."),
     ("What it talks to", "Mojang and Microsoft, for the game, for signing in and for the list of your Realms. Fabric, Quilt, Forge and NeoForge, when you use them. Modrinth, when you browse, add or update something. Horizon's library and its files on GitHub, when an instance uses Horizon. Adoptium, when you install its Java. mclo.gs, when you share a log. GitHub, to look for a new Overgrove. The servers you save, to ask who is online. Each of them sees your internet address, as any website does."),
-    ("Signing in", "You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it."),
+    ("Signing in", "You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it. Horizon builds for Minecraft 26.3 can only read the sign-in from a file, so it lies in Overgrove's folder for the seconds until the game has started."),
     ("Discord", "Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn any of this off under Game."),
     ("Bug reports", "Nothing is sent by itself. A report opens in your browser with your Windows name, keys and network addresses taken out, and you decide whether to post it. Sharing a log uploads it to mclo.gs, cleaned in the same way, where anyone with the link can read it."),
     ("Leaving", "Uninstalling keeps your worlds. To remove everything, uninstall and then delete Overgrove's folder."),
@@ -21,7 +21,7 @@ const PRIVACY: [(&str, &str); 6] = [
 
 impl App {
     pub(super) fn microsoft(&self) -> Option<String> {
-        self.accounts.current().filter(|a| a.kind == AccountKind::Microsoft).map(|a| a.id.clone())
+        self.accounts.current().filter(|_| self.accounts.full()).map(|a| a.id.clone())
     }
     pub(super) fn sign_in(&mut self) {
         self.signin = Some(SignIn::start(&self.store.root, config::MICROSOFT_APP));
@@ -138,10 +138,6 @@ impl App {
                     "check files" => s.check_files = !on,
                     _ => s.updates = !on,
                 }
-                if key == "check files" && !s.check_files {
-                    // Turning the check off: what it found no longer applies.
-                    self.manage.issues = None;
-                }
                 self.save();
             }
             y += 58.0;
@@ -161,6 +157,18 @@ impl App {
         let (x, iw) = (v.x + 12.0, v.w - 34.0);
         let mut y = v.y - off;
 
+        u.text("Language", x, y + 4.0, iw, 15.0, true, t.ink);
+        let mut lx = x;
+        for lang in [crate::lang::Lang::En, crate::lang::Lang::Ru] {
+            let bw = u.measure(lang.name(), 15.0, true) + 28.0;
+            if self.choice(u, lang.name(), r(lx, y + 28.0, bw, 38.0), self.store.settings.language == lang.code()) {
+                self.store.settings.language = lang.code().into();
+                self.save();
+            }
+            lx += bw + 8.0;
+        }
+        y += 80.0;
+
         u.text("Theme", x, y + 4.0, iw, 15.0, true, t.ink);
         let mut bx = x;
         for (val, label) in [("auto", "Auto (follow sky)"), ("light", "Light"), ("dark", "Dark")] {
@@ -172,18 +180,6 @@ impl App {
             bx += bw + 8.0;
         }
         y += 80.0;
-
-        u.text("Language", x, y + 4.0, iw, 15.0, true, t.ink);
-        let mut lx = x;
-        for lang in [crate::lang::Lang::En, crate::lang::Lang::Ru] {
-            let bw = u.measure(lang.name(), 14.0, true) + 28.0;
-            if self.choice(u, lang.name(), r(lx, y + 28.0, bw, 38.0), self.store.settings.language == lang.code()) {
-                self.store.settings.language = lang.code().into();
-                self.save();
-            }
-            lx += bw + 8.0;
-        }
-        y += 82.0;
 
         u.text("Text size", x, y + 4.0, iw, 15.0, true, t.ink);
         let mut bx = x;
@@ -199,17 +195,24 @@ impl App {
 
         u.text("Accent colour", x, y + 4.0, iw, 15.0, true, t.ink);
         let mut ax = x;
+        let own = self.accent.rgb();
+        let custom = format!("#{}", self.accent.code());
         for (val, label, swatch) in [
             ("forest", "Forest", hex(0x1E7A3E)),
             ("ocean", "Ocean", hex(0x1D6FD8)),
             ("cherry", "Cherry", hex(0xC93B76)),
             ("amber", "Amber", hex(0xC47A14)),
             ("violet", "Violet", hex(0x6D45C7)),
+            (&custom, "Custom", hex(u32::from_be_bytes([0, own[0], own[1], own[2]]))),
         ] {
             let bw = u.measure(label, 14.0, true) + 42.0;
+            if ax + bw > x + iw + 6.0 {
+                ax = x;
+                y += 42.0;
+            }
             let b = r(ax, y + 28.0, bw, 38.0);
             let on = self.store.settings.accent == val;
-            let k = id(&format!("accent {val}"));
+            let k = id(&format!("accent {label}"));
             let (hover, _, chosen) = u.hit(k, b);
             if on || hover {
                 u.fill(b, 12.0, t.sunk);
@@ -224,6 +227,18 @@ impl App {
             ax += bw + 6.0;
         }
         y += 80.0;
+        if self.store.settings.accent.starts_with('#') {
+            let was = self.accent.held();
+            let changed = self.accent.show(u, r(x, y, iw, 120.0));
+            if changed {
+                self.store.settings.accent = format!("#{}", self.accent.code());
+            }
+            // Not on every step of a drag.
+            if (changed || was) && !self.accent.held() {
+                self.save();
+            }
+            y += 212.0;
+        }
 
         u.text("Sky time of day", x, y + 4.0, iw, 15.0, true, t.ink);
         let mut tx = x;
@@ -244,6 +259,7 @@ impl App {
             ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
             ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
             ("gpu accel", "GPU acceleration", if s.gpu_acceleration { "Hardware D3D11 rendering" } else { "Software WARP rendering" }, s.gpu_acceleration),
+            ("optimize", "Performance optimization", if s.optimize { "Less memory, and rests when unused or on battery" } else { "Always at full speed, with more memory" }, s.optimize),
             ("recent worlds", "Show recent worlds on Home", "Quick-play cards for your latest worlds", s.show_recent_worlds),
             ("compact instances", "Compact instance list", "Fit more instances on screen at once", s.compact_instances),
         ] {
@@ -254,6 +270,7 @@ impl App {
                     "motion" => s.motion = !on,
                     "weather" => s.weather = !on,
                     "animals" => s.animals = !on,
+                    "optimize" => s.optimize = !on,
                     "gpu accel" => s.gpu_acceleration = !on,
                     "recent worlds" => s.show_recent_worlds = !on,
                     _ => s.compact_instances = !on,
@@ -267,11 +284,8 @@ impl App {
     }
     fn accounts_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
-        let tall = u.last_height("settings accounts");
-        let off = u.scroll("settings part", v, tall);
-        u.clip_to(Some(v));
         let (x, iw) = (v.x + 12.0, v.w - 24.0);
-        let mut y = v.y - off;
+        let mut y = v.y;
         if let Some(s) = self.signin.as_ref().map(|s| s.status()) {
             match s {
                 SignInStatus::Waiting { url, code } => {
@@ -304,12 +318,16 @@ impl App {
                 SignInStatus::Working(w) => u.text(&w, x, y + 6.0, iw, 15.0, false, t.soft),
                 _ => {}
             }
-            u.clip_to(None);
-            u.set_height("settings accounts", y - v.y + off);
             return;
         }
+        let tall = u.last_height("accounts");
+        let off = u.scroll("accounts", v, tall);
+        u.clip_to(Some(v));
+        // Room for the scroll bar.
+        let iw = iw - if tall > v.h { 10.0 } else { 0.0 };
+        y -= off;
         for a in self.accounts.list.clone() {
-            let b = r(v.x, y, v.w, 60.0);
+            let b = r(v.x, y, iw + 24.0, 60.0);
             let on = self.accounts.selected == a.id;
             let k = id(&a.id);
             let (hover, _, chosen) = u.hit(k, r(b.x, b.y, b.w - 54.0, b.h));
@@ -317,9 +335,9 @@ impl App {
                 u.fill(b, 16.0, t.sunk);
             }
             u.state(k, on);
-            u.icon(if on { "check" } else { "user" }, x, y + 20.0, 20.0, if on { t.leaf } else { t.soft });
+            u.icon(if on { "check" } else { "user" }, x, y + 20.0, 20.0, if on { t.leaf_ink } else { t.soft });
             u.text(&a.name, x + 32.0, y + 12.0, iw - 90.0, 15.0, true, t.ink);
-            u.text(if a.kind == AccountKind::Microsoft { "Microsoft account" } else { "Offline" }, x + 32.0, y + 33.0, iw - 90.0, 13.0, false, t.soft);
+            u.text(match a.kind { AccountKind::Microsoft => "Microsoft account", AccountKind::Ely => "Ely.by account", _ => OFFLINE }, x + 32.0, y + 33.0, iw - 90.0, 13.0, false, t.soft);
             u.focus_ring(k, b.grow(-2.0), 14.0);
             if chosen {
                 if let Err(e) = self.accounts.select(&a.id) {
@@ -338,28 +356,51 @@ impl App {
         let ready = !config::MICROSOFT_APP.is_empty();
         let owns = self.accounts.owns_game();
         if !ready {
-            y += u.block("Signing in isn't open yet. Overgrove is waiting for Microsoft and Mojang to approve it. Until then, add an offline profile below to play singleplayer and on offline-mode servers, or use Minecraft's demo mode.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
+            y += u.block("This copy of Overgrove can't sign in. It may be a fork that Microsoft and Mojang haven't approved. The official one is at github.com/zourfr/overgrove. Here, Minecraft starts in its demo mode.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
         } else if self.accounts.list.is_empty() {
-            y += u.block("Sign in with the Microsoft account that owns Minecraft to play the full game, or add an offline profile below. Without either, Minecraft starts in its demo mode.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
+            y += u.block("Sign in with the Microsoft account that owns Minecraft to play the full game. Without one, Minecraft starts in its demo mode.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
         }
         if u.button("add microsoft", r(x, y + 4.0, iw, 48.0), if owns { Kind::Quiet } else { Kind::Primary }, Some("plus"), "Add a Microsoft account", "", ready) {
             self.sign_in();
         }
         y += 72.0;
+
+        u.text("Ely.by account", x, y, iw, 15.0, true, t.ink);
+        y += 22.0 + u.block("An account from ely.by, a Mojang-compatible sign-in. Your password goes straight to Ely.by, and only the access token is kept.", x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
+        let ready_ely = self.ely_user.text.trim().len() >= 3 && !self.ely_pass.text.is_empty();
+        u.field("ely username", r(x, y, iw - 92.0, 46.0), &mut self.ely_user, "Username or email", None);
+        u.field("ely password", r(x, y + 50.0, iw - 92.0, 46.0), &mut self.ely_pass, "Password", None);
+        if u.button("add ely", r(x + iw - 84.0, y, 84.0, 96.0), Kind::Primary, Some("plus"), "Sign in", "", ready_ely) {
+            let name = self.ely_user.text.trim().to_string();
+            let pass = self.ely_pass.text.clone();
+            match overgrove_core::ely_signin(&self.store.root, &name, &pass) {
+                Ok(_) => {
+                    self.accounts = overgrove_core::Accounts::open(&self.store.root);
+                    self.ely_user.set("");
+                    self.ely_pass.set("");
+                    self.say("Signed in with Ely.by.");
+                }
+                Err(e) => self.say(e),
+            }
+        }
+        y += 150.0;
         u.text("Offline profile", x, y, iw, 15.0, true, t.ink);
-        y += 22.0 + u.block("A name to play with when there's no internet, in singleplayer, or on a server that allows offline profiles. No Microsoft account needed; a server in online mode will not accept it.", x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
+        let more = if owns { "A name to play with when there's no internet, or in worlds that allow it." } else { "For people who own Minecraft. Add the Microsoft account that owns it first." };
+        y += 22.0 + u.block(more, x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
+        let outer = (u.live, u.alpha);
+        if !owns {
+            (u.live, u.alpha) = (false, u.alpha * 0.45);
+        }
         let enter = u.field("offline name", r(x, y, iw - 92.0, 46.0), &mut self.offline, "Player name", None);
-        if u.button("add offline", r(x + iw - 84.0, y, 84.0, 46.0), Kind::Quiet, None, "Add", "", self.offline.text.trim().len() >= 3) || enter && self.offline.text.trim().len() >= 3 {
+        if u.button("add offline", r(x + iw - 84.0, y, 84.0, 46.0), Kind::Quiet, None, "Add", "", owns && self.offline.text.trim().len() >= 3) || enter && owns {
             match self.accounts.add_offline(&self.offline.text) {
                 Ok(_) => self.offline.set(""),
                 Err(e) => self.say(e),
             }
         }
-        // Count the input's own height, so the field and button sit inside the
-        // scrollable content and stay reachable no matter how many accounts there are.
-        y += 46.0;
+        (u.live, u.alpha) = outer;
         u.clip_to(None);
-        u.set_height("settings accounts", y - v.y + off);
+        u.set_height("accounts", y + 58.0 - v.y + off);
     }
     fn privacy_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;

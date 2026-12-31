@@ -317,6 +317,18 @@ impl App {
         self.custom_islands.remove(id);
     }
 
+    /// New graphics know no islands built by the player. The one being built may hold work that isn't on the disk.
+    pub fn islands_again(&mut self, g: &mut Gfx) {
+        self.custom_islands.clear();
+        if let Some(i) = self.current().cloned() {
+            self.sync_custom_island(&i.id, &i.biome, g);
+        }
+        if let Some(e) = &self.island_editor {
+            let _ = g.set_custom_island(&format!("custom:{}", e.instance_id), &e.base_biome, &e.edits, e.replace, e.spawn);
+            self.scene.set_spawn(e.spawn);
+        }
+    }
+
     pub(super) fn open_island_editor(&mut self, g: &mut Gfx) {
         let Some(i) = self.current().cloned() else { return };
         let existing = load_island(&self.store.root, &i.id);

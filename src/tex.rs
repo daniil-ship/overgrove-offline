@@ -65,6 +65,28 @@ pub fn arms(i: &mut Image, slim: bool) {
         }
     }
 }
+/// Paints a cape onto a skin: the cape's 10x16 face goes into the skin's cape region.
+/// Java draws the cape from the skin texture at uv [44, 20], a 10 by 16 block.
+pub fn cape(skin: &mut Image, c: &Image) {
+    // The cape picture is 64x32; its visible face is the 10x16 block at (1, 1).
+    // The skin carries the cape at columns 44..54, rows 20..36.
+    let (cw, ch) = (10u32, 16u32);
+    let (sx, sy) = (44u32, 20u32);
+    let (cpx, cpy) = (1u32, 1u32);
+    if c.w < cpx + cw || c.h < cpy + ch || skin.w < sx + cw || skin.h < sy + ch {
+        return;
+    }
+    for y in 0..ch {
+        for x in 0..cw {
+            let sk = ((sy + y) * skin.w + sx + x) as usize * 4;
+            let cp = ((cpy + y) * c.w + cpx + x) as usize * 4;
+            if c.px[cp + 3] > 0 {
+                skin.px[sk..sk + 4].copy_from_slice(&c.px[cp..cp + 4]);
+            }
+        }
+    }
+}
+
 pub fn load(dir: &Path, name: &str) -> Option<Image> {
     // A player's own skin is stored by its full path.
     let p = if Path::new(name).is_absolute() { name.into() } else { dir.join(format!("{name}.png")) };

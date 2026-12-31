@@ -1,5 +1,5 @@
 //! The skin editor: paint on the flat skin or straight onto the player.
-use super::*;
+use super::{picker::Picker, *};
 use crate::{math::*, tex::Image, world::FACES};
 
 /// The name the picture being painted goes by in the drawing code.
@@ -31,8 +31,7 @@ pub struct Editor {
     outer: bool,
     hide: bool,
     mirror: bool,
-    hsv: [f32; 3],
-    hex: Field,
+    colour: Picker,
     used: Vec<[u8; 3]>,
     undo: Vec<(Vec<u8>, bool)>,
     redo: Vec<(Vec<u8>, bool)>,
@@ -41,21 +40,6 @@ pub struct Editor {
     dirty: bool,
     pub changed: bool,
     leaving: bool,
-    held: u8, // 1 the colour square, 2 the hue bar
-}
-fn rgb([h, s, v]: [f32; 3]) -> [u8; 3] {
-    let f = |n: f32| {
-        let k = (n + h * 6.0) % 6.0;
-        ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
-    };
-    [f(5.0), f(3.0), f(1.0)]
-}
-fn hsv(c: [u8; 3]) -> [f32; 3] {
-    let [r, g, b] = c.map(|c| c as f32 / 255.0);
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let d = max - min;
-    let h = if d == 0.0 { 0.0 } else if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
-    [h / 6.0, if max == 0.0 { 0.0 } else { d / max }, max]
 }
 /// Size of the limb, and where one of its faces lies in the picture.
 fn area(limb: usize, face: usize, slim: bool, outer: bool) -> ([i32; 3], [i32; 4]) {
@@ -153,13 +137,8 @@ impl Editor {
     fn new(image: Image, slim: bool, name: &str, from: Option<PathBuf>) -> Editor {
         let mut n = Field::default();
         n.set(name);
-        let mut e = Editor { image, slim, name: n, from, tool: Tool::Brush, outer: false, hide: false, mirror: false, hsv: [0.36, 0.42, 0.62], hex: Field::default(), used: vec![], undo: vec![], redo: vec![], stroke: false, last: None, dirty: true, changed: false, leaving: false, held: 0 };
-        e.write_hex();
+        let e = Editor { image, slim, name: n, from, tool: Tool::Brush, outer: false, hide: false, mirror: false, colour: Picker::new([0.36, 0.42, 0.62]), used: vec![], undo: vec![], redo: vec![], stroke: false, last: None, dirty: true, changed: false, leaving: false };
         e
-    }
-    fn write_hex(&mut self) {
-        let [r, g, b] = rgb(self.hsv);
-        self.hex.set(&format!("{r:02X}{g:02X}{b:02X}"));
     }
     fn get(&self, [u, v]: [i32; 2]) -> [u8; 4] {
         let k = ((v * 64 + u) * 4) as usize;
@@ -187,7 +166,7 @@ impl Editor {
         }
     }
     fn touch(&mut self, s: Spot, outer: bool) {
-        let c = rgb(self.hsv);
+        let c = self.colour.rgb();
         let ink = [c[0], c[1], c[2], 255];
         let both: Vec<Spot> = if self.mirror { vec![s, across(s, self.slim)] } else { vec![s] };
         for s in both {
@@ -212,8 +191,7 @@ impl Editor {
                 Tool::Pick => {
                     let c = self.get(at);
                     if c[3] > 0 {
-                        self.hsv = hsv([c[0], c[1], c[2]]);
-                        self.write_hex();
+                        self.colour.set([c[0], c[1], c[2]]);
                     }
                 }
             }
@@ -264,6 +242,9 @@ impl App {
         self.scene.hold = false;
     }
     fn save_canvas(&mut self, g: &mut Gfx, u: &mut Ui) {
+        if !self.may("Saving a skin") {
+            return;
+        }
         let Some(e) = &self.editor else { return };
         let name = file_name(&e.name.text, "My skin");
         let dir = self.store.root.join("skins");
@@ -315,7 +296,8 @@ impl App {
         if !e.leaving {
             let sw = u.button_width("Save", false, false);
             u.field("skin name", r(x, p.y + 20.0, iw - sw - 58.0, 44.0), &mut e.name, "Name of the skin", None);
-            save = u.button("save skin", r(x + iw - sw - 50.0, p.y + 20.0, sw, 44.0), Kind::Primary, None, "Save", "", true);
+            // Pressed without an account, it only says what it needs, and the paint stays.
+            save = self.full_button(u, "save skin", r(x + iw - sw - 50.0, p.y + 20.0, sw, 44.0), Kind::Primary, None, "Save", "", true, "Saving a skin");
             if u.button("leave editor", r(x + iw - 42.0, p.y + 20.0, 42.0, 44.0), Kind::Ghost, Some("close"), "", "Leave the editor", true) {
                 if e.changed { e.leaving = true } else { quit = true }
             }
@@ -326,7 +308,7 @@ impl App {
             let b = r(bx, y, 42.0, 42.0);
             if e.tool == tool {
                 u.fill(b, 13.0, t.hover);
-                u.line(b, 13.0, t.leaf);
+                u.line(b, 13.0, t.leaf_ink);
             }
             if u.button(tip, b, Kind::Ghost, Some(icon), "", tip, true) {
                 e.tool = tool;
@@ -367,70 +349,17 @@ impl App {
         let cx = c.x + c.w + 14.0;
         let cw = x + iw - cx;
         let sq = r(cx, y, cw, (c.h - 122.0).clamp(70.0, 190.0));
-        let hue = (e.hsv[0] * 90.0).round() / 90.0;
-        let name = format!("shades {hue}");
-        if !u.has_photo(&name) {
-            let mut i = Image { w: 24, h: 24, px: vec![] };
-            for v in 0..24 {
-                for s in 0..24 {
-                    let c = rgb([hue, s as f32 / 23.0, 1.0 - v as f32 / 23.0]);
-                    i.px.extend([c[0], c[1], c[2], 255]);
-                }
-            }
-            u.add_photo(&name, &i);
-        }
-        u.photo(&name, sq, 10.0, true);
-        if !u.has_photo("hues") {
-            let px = (0..96).flat_map(|h| { let c = rgb([h as f32 / 96.0, 0.85, 0.95]); [c[0], c[1], c[2], 255] }).collect::<Vec<u8>>();
-            u.add_photo("hues", &Image { w: 96, h: 1, px });
-        }
-        let bar = r(cx, sq.y + sq.h + 10.0, cw, 22.0);
-        u.photo("hues", bar, 8.0, true);
-        if u.live && u.press.is_some() {
-            e.held = if sq.has(u.mouse) { 1 } else if bar.has(u.mouse) { 2 } else { 0 };
-        }
-        if !u.down {
-            e.held = 0;
-        }
-        if sq.has(u.mouse) || bar.has(u.mouse) {
-            u.over = true;
-            u.hand = true;
-        }
-        let unit = |v: f32, a: f32, n: f32| ((v - a) / n).clamp(0.0, 1.0);
-        match e.held {
-            1 => (e.hsv[1], e.hsv[2]) = (unit(u.mouse[0], sq.x, sq.w), 1.0 - unit(u.mouse[1], sq.y, sq.h)),
-            2 => e.hsv[0] = unit(u.mouse[0], bar.x, bar.w).min(0.999),
-            _ => {}
-        }
-        let knob = |u: &mut Ui, x: f32, y: f32, c: [u8; 3]| {
-            u.fill(r(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, hex(0xffffff));
-            u.fill(r(x - 6.5, y - 6.5, 13.0, 13.0), 6.5, [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]);
-        };
-        knob(u, sq.x + e.hsv[1] * sq.w, sq.y + (1.0 - e.hsv[2]) * sq.h, rgb(e.hsv));
-        knob(u, bar.x + e.hsv[0] * bar.w, bar.y + 11.0, rgb([e.hsv[0], 0.85, 0.95]));
-        if e.held > 0 {
-            e.write_hex();
-        } else {
-            let was = e.hex.text.clone();
-            u.field("hex", r(cx, bar.y + 32.0, cw, 40.0), &mut e.hex, "Colour code", None);
-            let h = e.hex.text.trim().trim_start_matches('#');
-            if e.hex.text != was && h.len() == 6 {
-                if let Ok(n) = u32::from_str_radix(h, 16) {
-                    e.hsv = hsv([(n >> 16) as u8, (n >> 8) as u8, n as u8]);
-                }
-            }
-        }
+        e.colour.show(u, sq);
         let each = ((cw - 21.0) / 8.0).min(26.0);
         for (n, c) in e.used.clone().into_iter().enumerate() {
-            let b = r(cx + n as f32 * (each + 3.0), bar.y + 80.0, each, each);
+            let b = r(cx + n as f32 * (each + 3.0), sq.y + sq.h + 90.0, each, each);
             let k = id("used") ^ n as u64;
             let (_, _, chosen) = u.hit(k, b);
             u.named(k, &format!("Colour {:02X}{:02X}{:02X}", c[0], c[1], c[2]));
             u.fill(b, 7.0, [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]);
             u.focus_ring(k, b, 7.0);
             if chosen {
-                e.hsv = hsv(c);
-                e.write_hex();
+                e.colour.set(c);
             }
         }
 
@@ -580,11 +509,5 @@ mod tests {
         let s = strike([1.75, 2.75, -10.0], [0.0, 0.0, 1.0], &limbs, false, false).unwrap();
         assert_eq!((s.limb, s.face, s.x, s.y), (1, 3, 0, 0));
         assert!(strike([9.0, 2.75, 10.0], [0.0, 0.0, -1.0], &limbs, false, false).is_none());
-    }
-    #[test]
-    fn colours_survive() {
-        for c in [[0, 0, 0], [255, 255, 255], [18, 200, 77], [250, 3, 129]] {
-            assert_eq!(rgb(hsv(c)), c);
-        }
     }
 }
