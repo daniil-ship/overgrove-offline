@@ -319,7 +319,7 @@ impl App {
             u.state(k, on);
             u.icon(if on { "check" } else { "user" }, x, y + 20.0, 20.0, if on { t.leaf } else { t.soft });
             u.text(&a.name, x + 32.0, y + 12.0, iw - 90.0, 15.0, true, t.ink);
-            u.text(if a.kind == AccountKind::Microsoft { "Microsoft account" } else { "Offline" }, x + 32.0, y + 33.0, iw - 90.0, 13.0, false, t.soft);
+            u.text(match a.kind { AccountKind::Microsoft => "Microsoft account", AccountKind::Ely => "Ely.by account", _ => "Offline" }, x + 32.0, y + 33.0, iw - 90.0, 13.0, false, t.soft);
             u.focus_ring(k, b.grow(-2.0), 14.0);
             if chosen {
                 if let Err(e) = self.accounts.select(&a.id) {
@@ -346,6 +346,21 @@ impl App {
             self.sign_in();
         }
         y += 72.0;
+
+        u.text("Ely.by account", x, y, iw, 15.0, true, t.ink);
+        y += 22.0 + u.block("An account from ely.by, a Mojang-compatible sign-in. Your password goes straight to Ely.by, and only the access token is kept.", x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
+        let ready_ely = self.ely_user.text.trim().len() >= 3 && !self.ely_pass.text.is_empty();
+        u.field("ely username", r(x, y, iw - 92.0, 46.0), &mut self.ely_user, "Username or email", None);
+        u.field("ely password", r(x, y + 50.0, iw - 92.0, 46.0), &mut self.ely_pass, "Password", None);
+        if u.button("add ely", r(x + iw - 84.0, y, 84.0, 96.0), Kind::Primary, Some("plus"), "Sign in", "", ready_ely) {
+            let name = self.ely_user.text.trim().to_string();
+            let pass = self.ely_pass.text.clone();
+            match core::ely_signin(&self.store.root, &name, &pass) {
+                Ok(_) => { self.ely_user.set(""); self.ely_pass.set(""); self.say("Signed in with Ely.by."); }
+                Err(e) => self.say(e),
+            }
+        }
+        y += 150.0;
         u.text("Offline profile", x, y, iw, 15.0, true, t.ink);
         y += 22.0 + u.block("A name to play with when there's no internet, in singleplayer, or on a server that allows offline profiles. No Microsoft account needed; a server in online mode will not accept it.", x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
         let enter = u.field("offline name", r(x, y, iw - 92.0, 46.0), &mut self.offline, "Player name", None);

@@ -17,7 +17,7 @@ pub mod skins;
 mod store;
 mod transfer;
 
-pub use account::{Account, AccountKind, Accounts, Proof, SignIn, SignInStatus};
+pub use account::{Account, AccountKind, Accounts, Proof, SignIn, SignInStatus, ely_signin};
 pub use discord::{Discord, Presence};
 pub use dress::Dress;
 pub use java::{JavaRuntime, detect_javas, install_adoptium};

@@ -152,6 +152,8 @@ pub struct App {
     capes_local: Vec<Cape>,
     part: settings::Part,
     offline: Field,
+    ely_user: Field,
+    ely_pass: Field,
     what: Field,
     report_log: String,
     with_log: bool,
@@ -274,7 +276,7 @@ impl App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
             textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, trying_cape: None, launch: None, playing: String::new(), playing_id: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
-            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, capes_local: vec![], part: Default::default(), offline: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
+            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, capes_local: vec![], part: Default::default(), offline: Field::default(), ely_user: Field::default(), ely_pass: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
             default_jvm, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
             store,
         };
