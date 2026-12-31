@@ -14,6 +14,7 @@ mod modrinth;
 mod modset;
 mod net;
 mod report;
+mod rest;
 mod schematic;
 mod setup;
 mod scene;
@@ -47,6 +48,8 @@ struct Input {
     rrelease: bool,
     rdown: bool,
     wheel: f32,
+    /// The pointer moved over the window.
+    moved: bool,
     drops: Vec<PathBuf>,
     resized: bool,
     /// The player is moving or resizing the window.
@@ -56,6 +59,12 @@ struct Input {
     beam: bool,
     asked: Option<desktop::Ask>,
     quit: bool,
+}
+impl Input {
+    /// Whether something waits for an answer on the screen.
+    fn waiting(&self) -> bool {
+        self.moved || self.resized || self.press.is_some() || self.release || self.down || self.rpress.is_some() || self.rrelease || self.wheel != 0.0 || !self.keys.is_empty() || !self.drops.is_empty()
+    }
 }
 thread_local!(static INPUT: RefCell<Input> = RefCell::new(Input::default()));
 type Frame = dyn FnMut() -> Result<bool>;
@@ -74,6 +83,9 @@ fn input<T>(f: impl FnOnce(&mut Input) -> T) -> T {
 
 extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let at = || [(l.0 & 0xffff) as i16 as f32, (l.0 >> 16 & 0xffff) as i16 as f32];
+    if m == WM_MOUSEMOVE || m == WM_NCMOUSEMOVE {
+        input(|i| i.moved = true);
+    }
     if let Some(r) = chrome::answer(h, m, w, l) {
         return r;
     }
@@ -181,10 +193,15 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     LRESULT(0)
 }
 
+/// When the program began, to see how long opening takes.
+static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 fn main() {
+    let _ = BEGAN.set(Instant::now());
     // Only Windows' own copies of its libraries, never a file that happens to lie next to us in Downloads.
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    let root = overgrove_core::Store::open().root;
+    let store = overgrove_core::Store::open();
+    let root = store.root.clone();
     if std::env::args().any(|a| a == "--uninstall") {
         return setup::uninstall(&root);
     }
@@ -208,13 +225,15 @@ fn main() {
         update::tidy(&me);
     }
     report::watch(&root);
-    if let Err(e) = run(ask) {
+    if let Err(e) = run(ask, store) {
         let s = HSTRING::from(format!("Overgrove could not start its window. Updating your graphics driver usually fixes this.\n\n{e}"));
         unsafe { MessageBoxW(None, &s, w!("Overgrove"), MB_ICONERROR) };
     }
 }
 
-fn run(ask: Option<desktop::Ask>) -> Result<()> {
+fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
+    let mut gpu_accel = store.settings.gpu_acceleration;
+    let driver = std::thread::spawn(move || gfx::Device::open(gpu_accel));
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let me = GetModuleHandleW(None)?;
@@ -226,18 +245,20 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Overgrove"), w!("Overgrove"), WS_OVERLAPPEDWINDOW, at.0, at.1, ww, wh, None, None, Some(me.into()), None)?;
         DragAcceptFiles(hwnd, true);
 
-        let mut app = App::new(hwnd, std::env::var_os("OVERGROVE_TEX").filter(|v| !v.is_empty()).map(PathBuf::from));
+        let mut app = App::new(hwnd, store, std::env::var_os("OVERGROVE_TEX").filter(|v| !v.is_empty()).map(PathBuf::from));
         if let Some(a) = ask {
             app.asked(a);
         }
         chrome::set(hwnd, app.store.settings.borderless);
-        let mut gpu_accel = app.store.settings.gpu_acceleration;
-        let build = |app: &App, accel| -> Result<(Gfx, Ui)> {
-            let gfx = Gfx::new(hwnd, app.tex_dir(), accel)?;
+        let build = |app: &App, device| -> Result<(Gfx, Ui)> {
+            let gfx = Gfx::new(hwnd, app.tex_dir(), device)?;
             let ui = Ui::new(&gfx.dev)?;
             Ok((gfx, ui))
         };
-        let mut view = Some(build(&app, gpu_accel)?);
+        let mut view = Some(build(&app, driver.join().map_err(|_| Error::from(E_FAIL))??)?);
+        // What outlives the graphics: pictures made here, such as a skin being painted, and where everything stood.
+        let mut kept = None;
+        let keep = |(mut g, mut u): (Gfx, Ui)| (std::mem::take(&mut g.drawn), u.stand());
         let mut script = Script::load();
         if let Some(at) = app.store.settings.window {
             chrome::put_back(hwnd, at);
@@ -253,6 +274,11 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
         let mut tidied = Instant::now();
         let start = Instant::now();
         let (mut touched, mut was) = (Instant::now(), [0.0f32; 2]);
+        let mut scales = rest::Scales::new();
+        // How long the picture on the screen may stand, and whether we were in front when it was drawn.
+        let (mut still, mut front) = (None::<f32>, true);
+        let mut away: Option<Instant> = None;
+        let mut battery = (win::on_battery(), Instant::now());
         let mut draw = || -> Result<bool> {
             // While a game runs, the player may have chosen that closing the window only puts it in the tray.
             if input(|i| i.closed) && app.waits_in_tray() {
@@ -269,26 +295,34 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 app.asked(a);
             }
             app.tick();
-            if app.store.settings.gpu_acceleration != gpu_accel {
-                gpu_accel = app.store.settings.gpu_acceleration;
-                view = None;
-                view = Some(build(&app, gpu_accel)?);
-                input(|i| i.resized = true);
-            }
             if app.store.settings.borderless != chrome::on() {
                 chrome::set(hwnd, app.store.settings.borderless);
             }
-            let Some((gfx, ui)) = &mut view else { return Ok(true) };
+            let optimize = app.store.settings.optimize;
+            if let Some((gfx, _)) = &mut view {
+                gfx.samples = if optimize { 2 } else { 4 };
+            }
             if tidied.elapsed().as_secs() >= 10 {
                 tidied = Instant::now();
                 win::tidy();
             }
             // Behind the game, or minimised: no drawing, and the large buffers go back to Windows.
-            let hidden = desktop::away() || IsIconic(hwnd).as_bool() || (app.resting() && GetForegroundWindow() != hwnd);
+            let gone = desktop::away() || IsIconic(hwnd).as_bool();
+            let hidden = gone || (app.resting() && GetForegroundWindow() != hwnd);
             if hidden {
                 if !asleep {
                     asleep = true;
-                    gfx.sleep();
+                    if let Some((gfx, _)) = &mut view {
+                        gfx.sleep();
+                    }
+                    win::trim();
+                }
+                // Out of sight for a moment, all of the graphics go. Behind the game the last picture may still be seen, so they stay.
+                if !(gone && optimize) {
+                    away = None;
+                } else if away.get_or_insert_with(Instant::now).elapsed().as_secs() >= 3 && let Some(v) = view.take() {
+                    kept = Some(keep(v));
+                    win::tidy();
                     win::trim();
                 }
                 script.step(&mut app, None);
@@ -296,21 +330,60 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 last = Instant::now();
                 return Ok(false);
             }
-            asleep = false;
-            if input(|i| std::mem::take(&mut i.resized)) {
-                let mut r = RECT::default();
-                GetClientRect(hwnd, &mut r)?;
-                size = (r.right.max(1) as u32, r.bottom.max(1) as u32);
-                gfx.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+            away = None;
+            if app.store.settings.gpu_acceleration != gpu_accel {
+                gpu_accel = app.store.settings.gpu_acceleration;
+                kept = view.take().map(keep);
             }
+            let again = std::mem::take(&mut asleep) || view.is_none();
+            if view.is_none() {
+                let mut v = build(&app, gfx::Device::open(gpu_accel)?)?;
+                if let Some((drawn, stand)) = kept.take() {
+                    v.0.drawn = drawn;
+                    v.1.stand_as(stand);
+                }
+                view = Some(v);
+                input(|i| i.resized = true);
+            }
+            let Some((gfx, ui)) = &mut view else { return Ok(true) };
+            // New textures take every island with them, so the player's own has to be put back.
+            let textures = std::mem::take(&mut app.new_textures);
             if app.textures && !ready {
                 ready = true;
                 app.scene.paint(false);
                 gfx.reload();
                 ui.forget_images();
-            }
-            if std::mem::take(&mut app.new_textures) {
+            } else if textures {
                 gfx.reload();
+            }
+            if again || textures {
+                app.islands_again(gfx);
+                still = None;
+                touched = Instant::now();
+            }
+            // Standing still: nothing is drawn until something happens, or a moment has passed.
+            let ahead = GetForegroundWindow() == hwnd || script.on();
+            let ahead = ahead && !script.behind;
+            if let Some(for_) = still && ahead == front && app.scene.calm() && !input(|i| i.waiting()) {
+                let left = for_ - last.elapsed().as_secs_f32();
+                if left > 0.0 {
+                    if optimize {
+                        scales.weigh(touched.elapsed().as_secs_f32());
+                    }
+                    MsgWaitForMultipleObjects(None, false, (left * 1000.0).min(250.0) as u32 + 1, QS_ALLINPUT);
+                    return Ok(false);
+                }
+            }
+            if ahead != front || input(|i| i.waiting()) {
+                touched = Instant::now();
+            }
+            front = ahead;
+            input(|i| i.moved = false);
+            if input(|i| std::mem::take(&mut i.resized)) {
+                let mut r = RECT::default();
+                GetClientRect(hwnd, &mut r)?;
+                size = (r.right.max(1) as u32, r.bottom.max(1) as u32);
+                gfx.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
             }
             let night = match app.store.settings.theme_mode.as_str() {
                 "light" => false,
@@ -323,7 +396,8 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &v as *const _ as _, 4);
             }
 
-            let dt = last.elapsed().as_secs_f32().min(0.1);
+            // After standing still the world goes on from where it was.
+            let dt = if still.is_some() { 0.016 } else { last.elapsed().as_secs_f32().min(0.1) };
             last = Instant::now();
             // Bigger only as far as every page still has the room it was drawn for.
             let dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
@@ -333,7 +407,7 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
             let _ = GetCursorPos(&mut c);
             let _ = ScreenToClient(hwnd, &mut c);
             ui.size = [size.0 as f32 / scale, size.1 as f32 / scale];
-            ui.mouse = if script.on() { [-9.0, -9.0] } else { [c.x as f32 / scale, c.y as f32 / scale] };
+            ui.mouse = if script.on() { script.at } else { [c.x as f32 / scale, c.y as f32 / scale] };
             ui.dt = dt;
             ui.time = start.elapsed().as_secs_f32();
             ui.lang = crate::lang::Lang::from_code(&app.store.settings.language);
@@ -356,6 +430,14 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 ui.keys = std::mem::take(&mut i.keys);
                 drops = std::mem::take(&mut i.drops);
             });
+            if script.on() {
+                match std::mem::take(&mut script.finger) {
+                    Some(true) => (ui.press, ui.began, script.down) = (Some(script.at), script.at, true),
+                    Some(false) => (ui.click, script.down) = (Some(ui.began), false),
+                    None => {}
+                }
+                ui.down = script.down;
+            }
             if !drops.is_empty() {
                 app.handle_drops(drops, gfx);
             }
@@ -364,7 +446,7 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 app.scene.pointer = [(ui.mouse[0] / ui.size[0] * 2.0 - 1.0).clamp(-1.0, 1.0), (ui.mouse[1] / ui.size[1] * 2.0 - 1.0).clamp(-1.0, 1.0)];
             }
             let (skin, cape) = app.dressed();
-            app.scene.step(dt);
+            app.scene.step(if still.is_some() && touched.elapsed().as_secs_f32() > 0.4 { 0.0 } else { dt });
             let back: ID3D11Texture2D = gfx.swap.GetBuffer(0)?;
             gfx.render(&app.scene, &skin, cape.as_deref(), size, &back)?;
             let wants = access::wants();
@@ -384,20 +466,29 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
                 app.card_done(&to, ok);
             }
             drop(back);
-            // Full speed while something answers the player, about 60 a second for drifting clouds, 30 behind another window.
-            if ui.moving || !app.scene.calm() || ui.mouse != was || ui.down {
+            // Full speed while something answers the player, then slower, then not at all. See rest.rs.
+            if ui.moving || !app.scene.calm() || (front && ui.mouse != was) || ui.down || (front && app.telling()) {
                 (touched, was) = (Instant::now(), ui.mouse);
             }
             let hz = { let dc = GetDC(None); let v = GetDeviceCaps(Some(dc), VREFRESH); ReleaseDC(None, dc); v.clamp(30, 360) as f32 };
-            let front = GetForegroundWindow() == hwnd || script.on();
-            let rate = if !front { 30.0 } else if touched.elapsed().as_secs_f32() < 0.4 { hz } else { 60.0 };
+            was = ui.mouse;
+            if battery.1.elapsed().as_secs() >= 5 {
+                battery = (win::on_battery(), Instant::now());
+            }
+            let idle = touched.elapsed().as_secs_f32() + if touched.elapsed().as_secs_f32() < 0.4 { 0.0 } else { script.idle };
+            let rate = rest::pace(rest::Now { on: optimize, front, battery: battery.0 || script.battery, motion: app.scene.motion, idle }, hz);
+            // A blinking cursor needs a few pictures a second in front. A screen reader needs quick answers.
+            still = if rate.is_some() || access::on() { None } else if front { Some(0.25) } else { Some(1.0) };
+            let rate = rate.unwrap_or(30.0);
+            if optimize && (app.scene.calm() || app.scene.loading.is_some()) {
+                scales.weigh(touched.elapsed().as_secs_f32());
+            }
             let every = (hz / rate).round().clamp(1.0, 4.0) as u32;
             let r = gfx.swap.Present(every, DXGI_PRESENT(0));
             if r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET {
-                // The graphics driver restarted (an update, a crash): build everything again.
-                view = None;
-                view = Some(build(&app, gpu_accel)?);
-                input(|i| i.resized = true);
+                // The graphics driver restarted (an update, a crash).
+                // The next turn builds everything again.
+                kept = view.take().map(keep);
             } else if r == DXGI_STATUS_OCCLUDED {
                 std::thread::sleep(std::time::Duration::from_millis(if script.on() { 16 } else { 100 }));
             }
@@ -436,6 +527,16 @@ fn run(ask: Option<desktop::Ask>) -> Result<()> {
 struct Script {
     steps: std::collections::VecDeque<String>,
     until: Instant,
+    /// Pretended, to see how Overgrove rests.
+    behind: bool,
+    battery: bool,
+    idle: f32,
+    /// The pointer, a press or release still to come, and whether it is held.
+    at: [f32; 2],
+    finger: Option<bool>,
+    down: bool,
+    /// Pictures drawn since the last weighing, when the last one was, and the longest wait between two in ms.
+    drawn: (u32, Instant, f32),
     any: bool,
     done: bool,
 }
@@ -443,12 +544,15 @@ impl Script {
     fn load() -> Script {
         let s = std::env::var("OVERGROVE_SCRIPT").unwrap_or_default();
         let steps: std::collections::VecDeque<String> = s.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        Script { any: !steps.is_empty(), steps, until: Instant::now(), done: false }
+        Script { any: !steps.is_empty(), steps, until: Instant::now(), behind: false, battery: false, idle: 0.0, at: [-9.0; 2], finger: None, down: false, drawn: (0, Instant::now(), 0.0), done: false }
     }
     fn on(&self) -> bool {
         self.any
     }
     fn step(&mut self, app: &mut App, view: Option<(&Gfx, &ID3D11Texture2D)>) {
+        if view.is_some() {
+            self.drawn = (self.drawn.0 + 1, Instant::now(), self.drawn.2.max(self.drawn.1.elapsed().as_secs_f32() * 1000.0));
+        }
         if !self.any || Instant::now() < self.until {
             return;
         }
@@ -467,6 +571,30 @@ impl Script {
                 if let ([w, h], Ok(win)) = (&n[..], unsafe { FindWindowW(w!("Overgrove"), None) }) {
                     let _ = unsafe { SetWindowPos(win, None, 0, 0, *w, *h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
                 }
+            }
+            ("behind", v) => self.behind = v != "off",
+            ("battery", v) => self.battery = v != "off",
+            ("at", v) => {
+                if let [x, y] = v.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<f32>>()[..] {
+                    self.at = [x, y];
+                }
+            }
+            ("press" | "release", _) => self.finger = Some(s == "press"),
+            ("wheel", v) => input(|i| i.wheel += v.parse().unwrap_or(0.0)),
+            ("type", v) => input(|i| i.keys.extend(v.chars().map(Key::Char))),
+            ("rub", v) => input(|i| i.keys.extend((0..v.parse().unwrap_or(1)).map(|_| Key::Back))),
+            ("idle", v) => self.idle = v.parse().unwrap_or(0.0),
+            ("min" | "back", _) => {
+                if let Ok(w) = unsafe { FindWindowW(w!("Overgrove"), None) } {
+                    let _ = unsafe { ShowWindow(w, if s == "min" { SW_MINIMIZE } else { SW_RESTORE }) };
+                }
+            }
+            ("weigh", v) => {
+                use std::io::Write;
+                if let Some(f) = std::env::var_os("OVERGROVE_WEIGH").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+                    let _ = writeln!(&f, "{v:34} {:6.1} MB  {:4} pictures, longest wait {:4.0} ms, {:5} ms since the start", win::footprint(), self.drawn.0, self.drawn.2, BEGAN.get().map_or(0, |b| b.elapsed().as_millis()));
+                }
+                self.drawn = (0, Instant::now(), 0.0);
             }
             ("quit", _) => self.done = true,
             _ => app.script(&s),

@@ -4,7 +4,7 @@ use crate::{
     net, update,
 };
 use serde::Deserialize;
-use std::{borrow::Cow, fs, path::Path};
+use std::{borrow::Cow, fs};
 
 const INDEX: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
 
@@ -144,9 +144,11 @@ impl HorizonProject {
     }
 }
 
-pub fn fetch_index(root: &Path) -> Result<Library, String> {
+/// The library, with only what this instance's Horizon can load.
+pub fn fetch_index(place: &Place) -> Result<Library, String> {
     let data = net::bytes(INDEX, 24 << 20)?;
-    let apis = overgrove_core::horizon_apis(root);
+    let i: Option<overgrove_core::Instance> = fs::read(place.list.with_file_name("instance.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let apis = overgrove_core::horizon_apis(place.root(), i.as_ref());
     serde_json::from_slice(&data).map(|i| usable(i, &apis)).map_err(|_| "Horizon's library sent an answer Overgrove doesn't understand.".into())
 }
 
@@ -225,7 +227,7 @@ pub fn check_updates(place: &Place) -> Result<Vec<Item>, String> {
     if items.is_empty() {
         return Ok(items);
     }
-    let index = fetch_index(place.root())?;
+    let index = fetch_index(place)?;
     withdraw(place, &mut items, &index.revoked)?;
     for i in items.iter_mut().filter(|i| !i.version.is_empty()) {
         let Some(v) = index.iter().find(|p| p.id == i.project).map(|p| &p.versions[0]) else { continue };
@@ -346,7 +348,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("overgrove-real-{}", std::process::id()));
         let place = Place { game: dir.join("minecraft"), list: dir.join("content.json"), lock: Lock { mc: "26.4.1".into(), loader: Loader::Horizon } };
         fs::create_dir_all(&place.game).unwrap();
-        let mut index = fetch_index(&dir).unwrap().projects;
+        let mut index = fetch_index(&place).unwrap().projects;
         let of = |k| index.iter().filter(|p| p.kind() == Some(k)).count();
         println!("{} mods, {} packs, {} shaders", of(Kind::Mod), of(Kind::ResourcePack), of(Kind::Shader));
         install(&place, &index, "fps_overlay", &|_, _| true).unwrap();

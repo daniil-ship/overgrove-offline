@@ -78,7 +78,8 @@ pub fn cape(skin: &mut Image, c: &Image) {
     }
     for y in 0..ch {
         for x in 0..cw {
-            let (sk, cp) = (((sy + y) * skin.w + sx + x) * 4, ((cpy + y) * c.w + cpx + x) * 4);
+            let sk = ((sy + y) * skin.w + sx + x) as usize * 4;
+            let cp = ((cpy + y) * c.w + cpx + x) as usize * 4;
             if c.px[cp + 3] > 0 {
                 skin.px[sk..sk + 4].copy_from_slice(&c.px[cp..cp + 4]);
             }

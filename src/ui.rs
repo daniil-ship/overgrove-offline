@@ -52,14 +52,53 @@ pub struct Theme {
     pub hover: Rgba,
     pub leaf: Rgba,
     pub leaf_hover: Rgba,
+    /// Words and pictures on the accent, and the accent as words and pictures.
+    pub on_leaf: Rgba,
+    pub leaf_ink: Rgba,
     pub bad: Rgba,
     pub ring: Rgba,
 }
-pub const DAY: Theme = Theme { ink: hex(0x152019), soft: hex(0x4A5A50), panel: hex(0xFFFFFF), sunk: hex(0xEEF2EF), hover: hex(0xE1E8E3), leaf: hex(0x1E7A3E), leaf_hover: hex(0x23894A), bad: hex(0xB3261E), ring: hex(0x1D4ED8) };
-pub const NIGHT: Theme = Theme { ink: hex(0xF4F6FB), soft: hex(0xB4BDD0), panel: hex(0x1B2236), sunk: hex(0x273049), hover: hex(0x313C59), leaf: hex(0x23813F), leaf_hover: hex(0x2A9049), bad: hex(0xFF9A8F), ring: hex(0x9CC4FF) };
+pub const DAY: Theme = Theme { ink: hex(0x152019), soft: hex(0x4A5A50), panel: hex(0xFFFFFF), sunk: hex(0xEEF2EF), hover: hex(0xE1E8E3), leaf: hex(0x1E7A3E), leaf_hover: hex(0x23894A), on_leaf: hex(0xFFFFFF), leaf_ink: hex(0x1E7A3E), bad: hex(0xB3261E), ring: hex(0x1D4ED8) };
+pub const NIGHT: Theme = Theme { ink: hex(0xF4F6FB), soft: hex(0xB4BDD0), panel: hex(0x1B2236), sunk: hex(0x273049), hover: hex(0x313C59), leaf: hex(0x23813F), leaf_hover: hex(0x2A9049), on_leaf: hex(0xFFFFFF), leaf_ink: hex(0x23813F), bad: hex(0xFF9A8F), ring: hex(0x9CC4FF) };
+
+/// A colour from its code, with or without the #.
+pub fn colour(code: &str) -> Option<[u8; 3]> {
+    let c = code.trim().trim_start_matches('#');
+    if c.len() != 6 || !c.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(c, 16).ok().map(|n| [(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+fn mix(a: Rgba, b: Rgba, k: f32) -> Rgba {
+    [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * k)
+}
+/// How far two colours stand apart, from 1 to 21, as the accessibility rules count it.
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let light = |c: Rgba| {
+        let l = [c[0], c[1], c[2]].map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+        0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2] + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+/// The colour itself, or as near to it as still stands out from the panel.
+fn seen(c: Rgba, t: &Theme, least: f32) -> Rgba {
+    (0..=20).map(|k| mix(c, t.ink, k as f32 / 20.0)).find(|c| contrast(*c, t.panel) >= least).unwrap_or(t.ink)
+}
 
 pub fn theme_for(dark: bool, accent: &str) -> Theme {
     let mut t = if dark { NIGHT } else { DAY };
+    if let Some(c) = colour(accent) {
+        let c = hex(u32::from_be_bytes([0, c[0], c[1], c[2]]));
+        t.leaf = seen(c, &t, 1.3);
+        t.leaf_ink = seen(c, &t, 3.0);
+        if contrast(t.leaf, t.on_leaf) < 3.0 {
+            t.on_leaf = DAY.ink;
+        }
+        // Away from the words on it, so they stay readable.
+        t.leaf_hover = mix(t.leaf, if t.on_leaf == DAY.ink { hex(0xFFFFFF) } else { hex(0) }, 0.12);
+        return t;
+    }
     let (leaf, hover) = match accent {
         "ocean" => (hex(0x1D6FD8), hex(0x257EEB)),
         "cherry" => (hex(0xC93B76), hex(0xDC4A87)),
@@ -68,6 +107,7 @@ pub fn theme_for(dark: bool, accent: &str) -> Theme {
         _ => return t,
     };
     t.leaf = leaf;
+    t.leaf_ink = leaf;
     t.leaf_hover = hover;
     t
 }
@@ -183,6 +223,13 @@ pub struct Ui {
     pub lang: Lang,
 }
 
+/// Where everything stood: what stays when the window's pictures are made again.
+#[derive(Default)]
+pub struct Stand {
+    ease: HashMap<u64, Ease>,
+    focus: Option<u64>,
+    keyboard: bool,
+}
 pub fn id(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
@@ -217,6 +264,7 @@ fn icon_path(n: &str) -> (&'static str, bool) {
         "sync" => ("M19 12 A7 7 0 1 1 16.5 6.6 M16.8 3 V7 H12.8", false),
         "undo" => ("M8 5 L4 9 L8 13 M4 9 H14 A5 5 0 0 1 14 19 H9", false),
         "redo" => ("M16 5 L20 9 L16 13 M20 9 H10 A5 5 0 0 0 10 19 H15", false),
+        "lock" => ("M6.5 11 H17.5 V19.5 H6.5 Z M8.5 11 V8.5 A3.5 3.5 0 0 1 15.5 8.5 V11", false),
         "user" => ("M16 8 A4 4 0 1 1 8 8 A4 4 0 1 1 16 8 Z M4.5 20 C5.5 16 8.5 14.5 12 14.5 C15.5 14.5 18.5 16 19.5 20", false),
         "fill" => ("M5 12 L12 5 L19 12 L12 19 Z M20 16 V20", false),
         "erase" => ("M8 19 L4 15 L14 5 L20 11 L12 19 Z M9 10 L15 16 M8 19 H20", false),
@@ -247,6 +295,12 @@ impl Ui {
                 lang: Lang::En,
             })
         }
+    }
+    pub fn stand(&mut self) -> Stand {
+        Stand { ease: std::mem::take(&mut self.ease), focus: self.focus, keyboard: self.keyboard }
+    }
+    pub fn stand_as(&mut self, s: Stand) {
+        (self.ease, self.focus, self.keyboard) = (s.ease, s.focus, s.keyboard);
     }
     pub fn begin(&mut self, target: &ID3D11Texture2D, scale: f32) -> Result<()> {
         unsafe {
@@ -551,7 +605,7 @@ impl Ui {
     fn visible(&self, a: Rect) -> bool {
         self.clip.is_none_or(|c| a.y < c.y + c.h && a.y + a.h > c.y)
     }
-    fn pointed(&self, a: Rect) -> bool {
+    pub fn pointed(&self, a: Rect) -> bool {
         self.live && a.has(self.mouse) && self.clip.is_none_or(|c| c.has(self.mouse))
     }
     /// Any clickable area: hovered, held, chosen.
@@ -612,7 +666,7 @@ impl Ui {
         let h = self.ease(k ^ 1, hover as i32 as f32).clamp(0.0, 1.0);
         let press = self.ease(k ^ 2, if held { 1.0 } else { 0.0 });
         let (base, over, fg) = match kind {
-            Kind::Primary => (t.leaf, t.leaf_hover, hex(0xffffff)),
+            Kind::Primary => (t.leaf, t.leaf_hover, t.on_leaf),
             Kind::Danger => (hex(0xB3261E), hex(0xC4382F), hex(0xffffff)),
             Kind::Quiet => (t.sunk, t.hover, t.ink),
             Kind::Ghost => ([t.sunk[0], t.sunk[1], t.sunk[2], 0.0], t.sunk, t.ink),
@@ -753,7 +807,7 @@ impl Ui {
         let q = self.ease(k ^ 6, on as i32 as f32).clamp(0.0, 1.0);
         let s = r(b.x + b.w - 58.0, b.y + b.h / 2.0 - 14.0, 46.0, 28.0);
         self.fill(s, 14.0, if on { t.leaf } else { t.soft });
-        self.fill(r(s.x + 4.0 + 18.0 * q, s.y + 4.0, 20.0, 20.0), 10.0, hex(0xffffff));
+        self.fill(r(s.x + 4.0 + 18.0 * q, s.y + 4.0, 20.0, 20.0), 10.0, if on { t.on_leaf } else { hex(0xffffff) });
         self.focus_ring(k, b, 15.0);
         chosen
     }
@@ -870,5 +924,21 @@ fn geometry(f: &ID2D1Factory, d: &str, filled: bool) -> Result<ID2D1PathGeometry
         }
         s.Close()?;
         Ok(g)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn any_accent_can_be_read() {
+        assert_eq!((colour(" #1e7A3e "), colour("#12345"), colour("+12345"), colour("forest")), (Some([0x1e, 0x7a, 0x3e]), None, None, None));
+        for dark in [false, true] {
+            for c in ["#FFFFFF", "#000000", "#FFD400", "#00FFAA", "#808080", "#1B2236", "#0000FF", "#FF0000"] {
+                let t = theme_for(dark, c);
+                assert!(contrast(t.leaf, t.on_leaf) >= 3.0 && contrast(t.leaf_hover, t.on_leaf) >= 3.0, "{c}: words on it");
+                assert!(contrast(t.leaf_ink, t.panel) >= 3.0 && contrast(t.leaf, t.panel) >= 1.3, "{c}: on the panel");
+            }
+            assert_eq!(theme_for(dark, "#oops").leaf, theme_for(dark, "forest").leaf);
+        }
     }
 }

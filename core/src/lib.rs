@@ -5,6 +5,7 @@ mod account;
 mod discord;
 mod dress;
 mod java;
+mod kinds;
 mod launch;
 mod loaders;
 mod meta;
@@ -21,7 +22,8 @@ pub use account::{Account, AccountKind, Accounts, Proof, SignIn, SignInStatus, e
 pub use discord::{Discord, Presence};
 pub use dress::Dress;
 pub use java::{JavaRuntime, detect_javas, install_adoptium};
-pub use launch::{horizon_apis, Launch, Phase, Player, Status, Steps, step};
+pub use kinds::{KINDS, has_demo};
+pub use launch::{horizon::{horizon_fit, horizon_versions}, horizon_apis, Launch, Phase, Player, Status, Steps, step};
 pub use loaders::{LoaderVersion, loader_versions};
 pub use meta::{VersionInfo, client_jar, versions};
 pub use ping::{Ping, ping};

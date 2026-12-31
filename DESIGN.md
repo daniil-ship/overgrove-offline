@@ -4,7 +4,7 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 
 ## Decisions
 - **All Rust, no Prism, no browser, no Qt.** Prism's core is no longer part of the product. `../prism-src` is reference only.
-- **Budget:** about 100 MB of memory for the whole launcher, as Task Manager shows it.
+- **Budget:** under 25 MB of memory once a page has settled, as Task Manager shows it. Opening takes 70 to 100 MB for a few seconds.
 - **Font:** Apple's SF Pro when it is installed on the PC, otherwise the bundled Inter. SF Pro's licence does not allow shipping it.
 - **Minecraft textures are never shipped.** They are read from the player's own copy, or fetched from Mojang on first run.
 - **No account, no full game.** Without a Microsoft sign-in Minecraft starts in its official demo mode. Offline profiles come only after an account that owns the game.
@@ -24,6 +24,8 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | `src/world.rs` | The six islands and all meshes |
 | `src/gfx.rs`, `src/shaders` | Drawing (Direct3D 11) |
 | `src/tex.rs` | Textures and skins |
+| `src/rest.rs` | How often a picture is drawn, and when memory goes back to Windows |
+| `src/app/picker.rs` | The colour picker behind custom accents |
 | `src/app/browse.rs`, `jobs.rs` | Modrinth: search, filters, details, downloads in a queue |
 | `src/horizon_mods.rs` | Horizon's mod library: what this build loads, checks, switching mods on |
 | `src/schematic.rs`, `src/app/island.rs` | Custom islands: the editor, and reading schematics |
@@ -37,6 +39,8 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | `src/modset.rs`, `src/app/mods.rs` | Earlier setups, what's new, lists, version change, the search for a broken mod, share codes |
 | `src/desktop.rs` | Desktop shortcuts, the taskbar list, the tray icon, handing a second start to the first |
 | `src/app/recap.rs`, `core/src/recap.rs` | Your time in Minecraft: the card, and the days it counts |
+| `core/src/kinds.rs` | Releases, snapshots, experiments, betas and alphas: what each version is, and which have a demo |
+| `core/src/launch/horizon.rs` | Which Horizon builds exist, for which Minecraft, and starting those from before its launch API |
 | `core/src/realms.rs` | The player's list of Realms |
 | `src/update.rs`, `src/config.rs` | Overgrove's own updates; the three values the publisher fills in |
 | `core/` | Versions, downloads, Java, every mod loader, accounts, starting the game, skin pack, import and export |
@@ -49,12 +53,25 @@ Arguments: `--install` (no window), `--uninstall [--quiet]`, `--portable`. A fil
 - Offline accounts unlock only after a Microsoft account that owns Minecraft has signed in.
 - Imported instances never bring their own Java path or Java arguments: those could start any program.
 - Updates run only when the download matches the SHA-256 that GitHub reports.
-- Horizon starts only for an account that owns Minecraft: it has no demo and would play the whole game. The sign-in goes to its standard input, never to a file or the command line.
+- Horizon starts only while a Microsoft account that owns Minecraft is chosen, checked in `core/src/launch.rs` too: it has no demo and would play the whole game. The sign-in goes to its standard input, never to the command line. Builds for 26.3 can only read a file: Overgrove writes it right before the start and removes it when the window opens or the game ends, whichever is first.
+- Locks only lock. They never delete a skin, outfit, profile or instance.
 - Horizon, its mods and Adoptium's Java are used only when their SHA-256 matches.
 - While an instance is being played it can't be deleted, repaired or optimized, and Overgrove doesn't update itself.
 - Share codes carry only Modrinth and Horizon IDs and a fixed list of harmless game settings, and everything read from one is checked. There is no server behind them.
 - Mods Horizon's library withdraws are switched off, never deleted.
 - NameMC is opened in the player's browser, never read by the launcher.
+
+## What needs a Microsoft account
+`Accounts::full()` is the one question: is a Microsoft account that owns Minecraft chosen now? Offline profiles and nobody at all get the same answer, so the demo never allows more than an offline profile.
+
+`App::may("What")` asks it before anything locked happens and opens the shared message "Sign in to use this" if the answer is no. `App::full_button` draws a button with its lock and tells screen readers why. New locked features use these two and nothing else.
+
+Locked: custom skins, saving in the editor, skins by player name, outfits, capes, uploads, Realms and Horizon. `looks::allowed` picks the skin that is worn: the chosen one with the account, otherwise one of Minecraft's own. The choice made with the account stays in `Settings::skin`; the one made without it is `Settings::offline_skin`.
+
+An offline profile can be added up to ten times. Whoever has more keeps them.
+
+## Resting
+With "Performance optimization" on, edges are smoothed with two samples a pixel instead of four, and the island stands still behind another window, slows down after 30 seconds without a touch and stands still after five minutes; on battery sooner. When a page has settled above 20 MB, Overgrove hands memory back to Windows, and leaves a page alone that takes it back at once.
 
 ## The borderless window
 Settings, Appearance, "Borderless window", on by default. The window keeps every style of a normal one; `WM_NCCALCSIZE` only takes the title bar away, and `WM_NCHITTEST` tells Windows which part of the top row is a title bar, a button or an edge. So dragging, snapping, shadows, round corners and the layouts on maximize are Windows' own. Whatever is drawn under the pointer (`Ui::over`) can be clicked, and the rest of the top 64 units moves the window. The buttons have a panel of their own, because islands and rooms of any colour pass behind them.
@@ -72,6 +89,6 @@ Each block texture has its own layer, so neighbours cannot bleed in. Corners are
 `../.tools/uia.ps1` presses buttons by name, the way a screen reader does.
 
 ## Before a public release
-1. `MICROSOFT_APP` in `src/config.rs`: app ID from Microsoft, then Mojang's approval. Until then sign-in, capes and offline accounts are locked and Minecraft opens as its demo. Try sign-in, skin and cape changes with a real account.
+1. `MICROSOFT_APP` in `src/config.rs`: app ID from Microsoft, then Mojang's approval. The official release has both since 30 December 2026. A fork needs its own; without them nothing above can be unlocked and Minecraft opens as its demo.
 2. `REPOSITORY` in `src/config.rs`: "owner/name", which turns on updates and opens bug reports on GitHub.
 3. Code signing, whenever wanted. Without it Windows shows a warning on the first start.
