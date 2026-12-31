@@ -46,6 +46,12 @@ pub struct Version {
     pub date: u64,
 }
 
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.version)
+    }
+}
+
 impl Version {
     pub fn kind(&self) -> &'static str {
         if self.preview { "Preview" } else { "Release" }
@@ -161,7 +167,6 @@ fn parse_locations(xml: &str) -> Vec<FileLocation> {
 /// update `update_id`. Release and preview builds need no account.
 pub fn download_url(update_id: &str, sha1: &str) -> Result<String, String> {
     let body = request_body(update_id, 1);
-    let mut last = String::new();
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_secs(2 * attempt));
