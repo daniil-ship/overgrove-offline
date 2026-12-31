@@ -1072,7 +1072,7 @@ fn bedrock_via_powershell() -> Option<PathBuf> {
     // returns the first known game executable. The App Execution Alias is not
     // used here: it only works for Store-installed apps and just opens the
     // Store for a sideloaded package, so launching the real exe is required.
-    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Select-Object -First 1 -ExpandProperty InstallLocation) | ForEach-Object { $p = $_; if ($p) { $found = Get-ChildItem -Path $p -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'Minecraft.exe','GameLauncher.exe' } | Select-Object -First 1; if ($found) { $found.FullName } } }";
+    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Select-Object -First 1 -ExpandProperty InstallLocation) | ForEach-Object { $p = $_; if ($p) { $found = Get-ChildItem -Path $p -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'Minecraft.Windows.exe','Minecraft.exe','GameLauncher.exe' } | Select-Object -First 1; if ($found) { $found.FullName } } }";
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
