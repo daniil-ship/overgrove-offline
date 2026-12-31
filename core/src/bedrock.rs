@@ -179,7 +179,7 @@ pub fn download_url(update_id: &str, sha1: &str) -> Result<String, String> {
             .map(|l| l.url)
             .ok_or_else(|| "Microsoft's update service didn't offer this package".to_string());
     }
-    Err(last)
+    Err("Microsoft's update service offered no download link for this package".to_string())
 }
 
 /// Is the version's package already on disk, checked against its SHA-1?
