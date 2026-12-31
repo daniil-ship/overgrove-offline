@@ -150,7 +150,7 @@ impl Launch {
                     let _ = auto_backup_latest_world(&s, &root, &instance.id);
                 }
                 // Renewing a sign-in may take a moment, so it happens here and not in the window.
-                let ready = if instance.platform == crate::store::Platform::Bedrock {
+                if instance.platform == crate::store::Platform::Bedrock {
                     // Bedrock is a native Store/Game-Pass app: no Java, no session, just launch it.
                     let ready = prepare_bedrock(&s, &root, &instance)?;
                     let who = Player::Offline { name: instance.name.clone(), uuid: String::new(), proof: Proof(()) };
