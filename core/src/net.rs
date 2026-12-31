@@ -273,9 +273,9 @@ pub(crate) fn bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         ureq::Error::StatusCode(c) => format!("Couldn't download it: the server answered {c}."),
         e => format!("Couldn't reach the server. Check your internet connection and try again. ({e})"),
     };
-    let mut response = AGENT.get(url).call().map_err(fail)?;
+    let response = AGENT.get(url).call().map_err(fail)?;
     let mut data = Vec::new();
-    response.body_mut().read_to_end(&mut data).map_err(fail)?;
+    response.into_body().into_reader().read_to_end(&mut data).map_err(fail)?;
     if data.len() as u64 > limit {
         return Err("The file is too large.".into());
     }
