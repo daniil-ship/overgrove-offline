@@ -28,6 +28,7 @@ The islands have animals and weather, and you can rebuild them block by block. D
 - **Care:** world backups, screenshots, a log that explains common crashes, repair, mod lists.
 - **Close at hand:** taskbar list, desktop shortcuts, servers, Realms and recent worlds on Home, and a card with your time in Minecraft.
 - Several accounts, Discord status, screen reader support, five text sizes, your own accent colour, automatic updates.
+- Ely by account support/cracked.
 
 ![Browsing Modrinth](docs/browse.png)
 
