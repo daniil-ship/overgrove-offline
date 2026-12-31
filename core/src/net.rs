@@ -275,7 +275,7 @@ pub(crate) fn bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     };
     let response = AGENT.get(url).call().map_err(fail)?;
     let mut data = Vec::new();
-    response.into_body().into_reader().read_to_end(&mut data).map_err(fail)?;
+    response.into_body().into_reader().read_to_end(&mut data).map_err(|e| format!("Couldn't read the download: {e}"))?;
     if data.len() as u64 > limit {
         return Err("The file is too large.".into());
     }
