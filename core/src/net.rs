@@ -240,6 +240,23 @@ pub(crate) fn api(method: &str, url: &str, bearer: Option<&str>, body: Option<(&
     let bearer = bearer.map(|token| format!("Bearer {token}"));
     api_as(method, url, bearer.as_deref().map(|b| ("Authorization", b)), body)
 }
+/// POST a body and read the raw text answer. For services that answer XML, not
+/// JSON (Microsoft's Windows Update delivery service).
+pub(crate) fn post_text(url: &str, body: &str, content_type: &str) -> Result<String, String> {
+    let fail = |e: ureq::Error| match e {
+        ureq::Error::StatusCode(c) => format!("The server answered {c}."),
+        e => format!("Couldn't reach the server. Check your internet connection and try again. ({e})"),
+    };
+    let request = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url)
+        .header("Content-Type", content_type)
+        .body(body.as_bytes().to_vec())
+        .map_err(|_| "Couldn't build the request.".to_string())?;
+    let request = AGENT.configure_request(request).http_status_as_error(false).build();
+    let mut response = AGENT.run(request).map_err(fail)?;
+    response.body_mut().read_to_string().map_err(fail)
+}
 /// With one header that says who is asking. It never follows the server elsewhere.
 pub(crate) fn api_as(method: &str, url: &str, who: Option<(&str, &str)>, body: Option<(&str, &[u8])>) -> Result<(u16, serde_json::Value), String> {
     let offline = |e: ureq::Error| format!("Couldn't reach the server. Check your internet connection and try again. ({e})");
@@ -265,6 +282,21 @@ pub(crate) fn text(url: &str) -> Result<String, String> {
         e => format!("Couldn't reach the download server. Check your internet connection and try again. ({e})"),
     };
     AGENT.get(url).call().map_err(fail)?.body_mut().read_to_string().map_err(fail)
+}
+
+/// A small binary file such as a skin: read straight into memory.
+pub(crate) fn bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let fail = |e: ureq::Error| match e {
+        ureq::Error::StatusCode(c) => format!("Couldn't download it: the server answered {c}."),
+        e => format!("Couldn't reach the server. Check your internet connection and try again. ({e})"),
+    };
+    let response = AGENT.get(url).call().map_err(fail)?;
+    let mut data = Vec::new();
+    response.into_body().into_reader().read_to_end(&mut data).map_err(|e| format!("Couldn't read the download: {e}"))?;
+    if data.len() as u64 > limit {
+        return Err("The file is too large.".into());
+    }
+    Ok(data)
 }
 
 /// A small metadata file: fetched fresh, or the copy on disk when offline.
