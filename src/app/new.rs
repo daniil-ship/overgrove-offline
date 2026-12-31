@@ -155,7 +155,7 @@ impl App {
             ];
             for (i, (key, title, sub)) in cards.iter().enumerate() {
                 let cx = x + i as f32 * (half + 12.0);
-                let on = match self.platform {
+                let on = match self.fresh.platform {
                     Platform::Java => i == 0,
                     Platform::Bedrock => i == 1,
                 };
@@ -172,16 +172,16 @@ impl App {
                 }
                 u.focus_ring(k, r(cx, y, half, 62.0).grow(-3.0), 12.0);
                 if chosen {
-                    self.platform = if i == 0 { Platform::Java } else { Platform::Bedrock };
+                    self.fresh.platform = if i == 0 { Platform::Java } else { Platform::Bedrock };
                 }
             }
         }
         y += 62.0 + 18.0;
 
-        if self.platform == Platform::Bedrock {
+        if self.fresh.platform == Platform::Bedrock {
             y += u.block("Bedrock Edition is the native Minecraft from the Microsoft Store or Xbox Game Pass. Overgrove finds the app already installed on this PC and launches it — there is nothing to download. If it isn't installed, install it from the Store or Game Pass first.", x, y, iw, 14.0, false, t.soft) + 16.0;
             let label = if self.name.text.trim().is_empty() { "Create Bedrock".into() } else { format!("Create {}", self.name.text.trim()) };
-            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, true) {
+            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, "", true) {
                 self.create();
             }
             return;
@@ -245,7 +245,7 @@ impl App {
     }
     pub(super) fn create(&mut self) {
         // Bedrock needs no Minecraft version or loader: it launches the installed Store app.
-        if self.platform == Platform::Bedrock {
+        if self.fresh.platform == Platform::Bedrock {
             let typed = self.name.text.trim().to_string();
             let name = if !typed.is_empty() { typed } else { "Bedrock".into() };
             match self.store.create(&name, "bedrock", Loader::Vanilla) {
