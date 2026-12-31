@@ -969,11 +969,15 @@ fn prepare_bedrock(s: &Shared, root: &Path, instance: &Instance) -> Result<Ready
         let _ = std::fs::write(&marker, &v.version);
     }
     s.set(Phase::Installing, "Starting Bedrock", 0.8);
-    let exe = find_bedrock_executable()?;
+    // UWP apps can't be spawned by their .exe directly — they need package
+    // activation. We launch via explorer.exe with a shell:AppsFolder URI built
+    // from the installed package's identity, which is what the App Execution
+    // Alias does internally (SystemUWPLauncher). java is reused as "the thing
+    // to run", args carry the activation URI.
+    let (launcher, args) = find_bedrock_launch()?;
     Ok(Ready {
-        // Reused as "the executable to run"; Bedrock needs no arguments.
-        java: exe,
-        args: Vec::new(),
+        java: launcher,
+        args,
         env: Vec::new(),
         stdin: None,
         session_file: None,
@@ -1020,77 +1024,32 @@ fn megabytes(n: u64) -> String {
     if n >= 1_000_000 { format!("{} MB", n / 1_000_000) } else { format!("{} KB", n / 1000) }
 }
 
-/// Locates the installed Bedrock app. The App Execution Alias in
-/// `%LOCALAPPDATA%\Microsoft\WindowsApps` is a reparse-point stub that merely
-/// opens the Store when the app isn't installed, so it can't be trusted on its
-/// own. We ask Windows which package is actually registered, take the real
-/// executable from its install location, and only fall back to the alias once
-/// the package is confirmed present.
-fn find_bedrock_executable() -> Result<PathBuf, String> {
-    // Prefer the real executable from a confirmed package install.
-    if let Some(exe) = bedrock_via_powershell() {
-        return Ok(exe);
-    }
-    // Confirm the package is registered before trusting the alias stub.
-    if bedrock_package_registered() {
-        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-            let alias = PathBuf::from(base).join("Microsoft/WindowsApps/Minecraft.exe");
-            if alias.exists() {
-                return Ok(alias);
-            }
-        }
-    }
-    Err("Bedrock didn't install. Turn on Developer Mode (Windows Settings > Privacy & security > For developers) and try again. If it still fails, install Minecraft for Windows from the Microsoft Store once, then try the launcher again.".into())
-}
-
-/// Is a Bedrock package actually registered with Windows? Uses PowerShell so we
-/// don't trust the always-present App Execution Alias stub.
-fn bedrock_package_registered() -> bool {
-    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Measure-Object).Count";
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            let count = text.lines().map(str::trim).find(|l| !l.is_empty())
-                .and_then(|l| l.parse::<u64>().ok())
-                .unwrap_or(0);
-            count > 0
-        }
-        _ => false,
-    }
-}
-
-/// Ask Windows where a Bedrock package lives, then find the real game
-/// executable there. PowerShell runs as the user and can read the
-/// access-restricted install folder that plain Rust file listing cannot.
-/// Covers both the Release package (Microsoft.MinecraftUWP) and the Preview one
+/// Builds the launch command for the installed Bedrock app. UWP apps can't be
+/// spawned by their .exe directly — they need package activation. We ask
+/// Windows for the package's identity (PackageFamilyName + AppId) and launch
+/// through explorer.exe with a `shell:AppsFolder\<family>!<app>` URI, which is
+/// the same activation path the App Execution Alias uses internally. Works for
+/// both the Release package (Microsoft.MinecraftUWP) and the Preview one
 /// (Microsoft.MinecraftWindowsBeta).
-fn bedrock_via_powershell() -> Option<PathBuf> {
-    // Get-ChildItem traverses the package folder (which Rust can't list) and
-    // returns the first known game executable. The App Execution Alias is not
-    // used here: it only works for Store-installed apps and just opens the
-    // Store for a sideloaded package, so launching the real exe is required.
-    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Select-Object -First 1 -ExpandProperty InstallLocation) | ForEach-Object { $p = $_; if ($p) { $found = Get-ChildItem -Path $p -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'Minecraft.Windows.exe','Minecraft.exe','GameLauncher.exe' } | Select-Object -First 1; if ($found) { $found.FullName } } }";
+fn find_bedrock_launch() -> Result<(PathBuf, Vec<String>), String> {
+    // PowerShell returns one line: "<PackageFamilyName>!<AppId>" for the
+    // first registered Bedrock package.
+    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Select-Object -First 1 | ForEach-Object { $pf = $_.PackageFamilyName; $app = ((Get-AppxPackageManifest -Package $_.PackageFullName).Package.Applications.Application | Select-Object -First 1).Id; \"$pf!$app\" })";
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
-        .ok()?;
+        .map_err(|e| format!("Couldn't ask Windows where Bedrock is: {e}"))?;
     if !out.status.success() {
-        return None;
+        return Err("Couldn't read the Bedrock package from Windows.".into());
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().map(str::trim).rev().find(|l| !l.is_empty())?;
-    if line.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(line);
-    if path.is_file() {
-        Some(path)
-    } else {
-        None
-    }
+    let line = text.lines().map(str::trim).find(|l| l.contains('!') && !l.is_empty());
+    let Some(ident) = line else {
+        return Err("Bedrock didn't install. Turn on Developer Mode (Windows Settings > Privacy & security > For developers) and try again. If it still fails, install Minecraft for Windows from the Microsoft Store once, then try the launcher again.".into());
+    };
+    // explorer.exe shell:AppsFolder\<family>!<app> activates the package.
+    let uri = format!("shell:AppsFolder\\{ident}");
+    Ok((PathBuf::from("explorer.exe"), vec![uri]))
 }
 
 
