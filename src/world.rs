@@ -78,7 +78,7 @@ impl Mesh {
         }
     }
     /// A box in 1/16ths of a block.
-    fn cuboid(&mut self, at: P, a: P, b: P, layer: u16, side: [u8; 4], top: [u8; 4]) {
+    pub(crate) fn cuboid(&mut self, at: P, a: P, b: P, layer: u16, side: [u8; 4], top: [u8; 4]) {
         for (fi, f) in FACES.iter().enumerate() {
             let p = f.1.map(|c| {
                 add(at, [0, 1, 2].map(|k| (if c[k] == 1 { b[k] } else { a[k] }) / 16.0))
@@ -893,6 +893,8 @@ pub struct Island {
     pub water: Mesh,
     pub falls: Mesh,
     pub ground: Ground,
+    /// The first free height of every column, west to east, then north to south.
+    pub tops: Vec<i8>,
 }
 /// How high an animal stands on each block, where it can.
 #[derive(Default)]
@@ -952,7 +954,8 @@ pub fn room(tiles: &mut Tiles) -> Mesh {
 pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles: &mut Tiles) -> Island {
     let mut w = if replace { World::empty() } else { generate(biome) };
     apply_edits(&mut w, edits);
-    let mut out = Island { ground: Ground::of(&w), ..Default::default() };
+    let tops = (-R..=R).flat_map(|z| (-R..=R).map(move |x| (x, z))).map(|(x, z)| (LOW..=HIGH).rev().find(|y| w.at(x, *y, z) != 0).map_or(LOW, |y| y + 1) as i8).collect();
+    let mut out = Island { ground: Ground::of(&w), tops, ..Default::default() };
     let layers: Vec<[u16; 3]> = w
         .types
         .iter()

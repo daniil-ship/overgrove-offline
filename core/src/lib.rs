@@ -3,8 +3,10 @@
 
 mod account;
 pub mod bedrock;
+mod copy;
 mod discord;
 mod dress;
+mod host;
 mod java;
 mod kinds;
 mod launch;
@@ -23,15 +25,18 @@ pub use account::{Account, AccountKind, Accounts, Proof, SignIn, SignInStatus, e
 pub use bedrock::{Version, download as bedrock_download, download_url as bedrock_download_url, find as bedrock_find, is_downloaded as bedrock_is_downloaded, versions as bedrock_versions};
 pub use discord::{Discord, Presence};
 pub use dress::Dress;
+pub use host::{Ask, EULA_LINK, Plan, Server as HostServer, ServerPhase, ServerStatus, WorldChoice, accept_eula, e4mc_domain, eula_accepted, lan_address, prepare as prepare_server, server_alive, server_dir, stop_server, world_back};
 pub use java::{JavaRuntime, detect_javas, install_adoptium};
 pub use kinds::{KINDS, has_demo};
-pub use launch::{horizon::{horizon_fit, horizon_versions}, horizon_apis, Launch, Phase, Player, Status, Steps, step};
+pub use launch::{horizon::{horizon_fit, horizon_versions}, horizon_apis, Launch, Phase, Player, Status, Steps, step, BACKUP_PICTURE};
 pub use loaders::{LoaderVersion, loader_versions};
 pub use meta::{VersionInfo, client_jar, versions};
+pub use net::amount;
 pub use ping::{Ping, ping};
 pub use realms::{Realm, realms};
 pub use recap::{day_of, month_day, recap};
 pub use repair::{Repair, repair};
 pub use skins::{Cape, capes, ely_skin, set_cape, set_skin};
 pub use store::{Instance, Loader, ModList, Platform, Server, SessionRecord, Settings, Store, VisualProfile};
+pub use copy::{Copied, CopyWhat, copy_between};
 pub use transfer::{Export, Found, Progress, duplicate, export, find_profiles, import_file, import_found};

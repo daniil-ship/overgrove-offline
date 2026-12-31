@@ -1,4 +1,5 @@
 //! Draws the scene straight through Direct3D 11.
+use crate::{party, trophies};
 use crate::{life, life::{Fall, Herd}, math::*, scene::*, tex, tex::Image, world::*};
 use std::{collections::HashMap, path::Path};
 use windows::{
@@ -36,11 +37,18 @@ struct Obj {
 }
 
 struct Buf(ID3D11Buffer, u32);
+#[derive(Default)]
+struct Prizes {
+    mask: u16,
+    spots: Vec<(usize, [i32; 3])>,
+}
 struct Isle {
     land: Option<Buf>,
     water: Option<Buf>,
     falls: Option<Buf>,
     herd: Herd,
+    tops: Vec<i8>,
+    prizes: Prizes,
 }
 struct Targets {
     colour: ID3D11Texture2D,
@@ -111,6 +119,8 @@ pub struct Gfx {
     clouds: Option<Buf>,
     /// Each kind of animal's parts, and whether a part wears its second picture.
     beasts: HashMap<&'static str, Vec<Option<(Buf, bool)>>>,
+    trophies: HashMap<usize, Buf>,
+    number: Option<Buf>,
     curtain: Option<Buf>,
     /// The dressing room, and one fold of its curtain.
     room: Option<[Buf; 2]>,
@@ -120,6 +130,8 @@ pub struct Gfx {
     dir: std::path::PathBuf,
 }
 
+/// Where the New Year's number floats, and which way it faces.
+const NUMBER: (V3, f32) = ([-12.0, 6.2, -23.0], -24.0);
 fn made<T>(o: Option<T>) -> Result<T> {
     o.ok_or_else(|| Error::from(E_FAIL))
 }
@@ -241,7 +253,7 @@ impl Gfx {
                 cape: made(upload(&dev, &Mesh::cape())?)?,
                 block: made(upload(&dev, &Mesh::block(obsidian))?)?,
                 card: made(upload(&dev, &Mesh::card([0, 0, 1, 1]))?)?,
-                clouds: None, beasts: HashMap::new(), curtain: None, room: None, freight: None, clock: 0.0, dir: dir.into(), dev, ctx, swap,
+                clouds: None, trophies: HashMap::new(), number: None, beasts: HashMap::new(), curtain: None, room: None, freight: None, clock: 0.0, dir: dir.into(), dev, ctx, swap,
             })
         }
     }
@@ -252,6 +264,7 @@ impl Gfx {
         self.isles.clear();
         self.textures.clear();
         self.beasts.clear();
+        self.trophies.clear();
         self.clouds = None;
     }
     pub fn forget(&mut self, texture: &str) {
@@ -319,7 +332,7 @@ impl Gfx {
     fn isle(&mut self, biome: &str) -> Result<()> {
         if !self.isles.contains_key(biome) {
             let i = island(biome, &mut self.tiles);
-            self.isles.insert(biome.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, herd: Herd::new(biome, i.ground, None) });
+            self.isles.insert(biome.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, herd: Herd::new(biome, i.ground, None), prizes: Prizes::default(), tops: i.tops });
         }
         self.upload_tiles();
         Ok(())
@@ -328,7 +341,7 @@ impl Gfx {
         // Its animals follow the biome it was built on, whatever the instance says now.
         self.stable(biome);
         let i = island_with_edits(biome, edits, replace, &mut self.tiles);
-        self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, herd: Herd::new(biome, i.ground, spawn) });
+        self.isles.insert(key.into(), Isle { land: upload(&self.dev, &i.land)?, water: upload(&self.dev, &i.water)?, falls: upload(&self.dev, &i.falls)?, herd: Herd::new(biome, i.ground, spawn), prizes: Prizes::default(), tops: i.tops });
         self.upload_tiles();
         Ok(())
     }
@@ -411,6 +424,35 @@ impl Gfx {
             }
         }
     }
+    /// Where this frame's trophies are. They are placed once, and the animals then walk around them.
+    fn shelve(&mut self, s: &Scene) -> Vec<(usize, M4)> {
+        let shown = !s.wardrobe() && !s.island_edit && s.act != Act::Inside && self.image("block/dirt").is_some();
+        let Some(isle) = self.isles.get_mut(&s.biome).filter(|_| shown) else { return vec![] };
+        if isle.prizes.mask != s.trophies {
+            let spots = trophies::place(s.trophies, isle.herd.ground(), isle.herd.player(), &isle.herd.standing());
+            isle.herd.taken = spots.iter().map(|(_, p)| [p[0], p[2]]).collect();
+            isle.prizes = Prizes { mask: s.trophies, spots };
+        }
+        let spots = isle.prizes.spots.clone();
+        for &(n, _) in &spots {
+            if !self.trophies.contains_key(&n) {
+                if let Ok(Some(b)) = upload(&self.dev, &trophies::mesh(n, &mut self.tiles)) {
+                    self.trophies.insert(n, b);
+                }
+                self.upload_tiles();
+            }
+        }
+        spots.into_iter().map(|(n, p)| {
+            // They come and go with the ring that moves the ground under them.
+            let far = (p[0] as f32).hypot(p[2] as f32) + p[1].max(0) as f32 * 0.5 + 3.0;
+            let k = ((s.now_ring[0] - far) / 4.5).clamp(0.0, 1.0) * (1.0 - ((s.now_ring[1] - far + 3.0) / 3.0).clamp(0.0, 1.0));
+            (n, scale(k, k, k) * shift([p[0] as f32 + 0.5, p[1] as f32, p[2] as f32 + 0.5]))
+        }).collect()
+    }
+    /// Where each trophy shown on this island is, for the pointer.
+    pub fn trophy_spots(&self, biome: &str) -> &[(usize, [i32; 3])] {
+        self.isles.get(biome).map_or(&[], |i| &i.prizes.spots)
+    }
     /// The meshes and pictures of this island's animals. Without the game's files there are none.
     fn stable(&mut self, biome: &str) {
         for a in life::animals(biome) {
@@ -421,6 +463,53 @@ impl Gfx {
                 std::iter::once(a.skin).chain(a.wool).for_each(|t| { self.texture(t); });
             }
         }
+    }
+
+    /// The first free height of every column of an island drawn before.
+    pub fn tops(&self, biome: &str) -> Vec<i8> {
+        self.isles.get(biome).map_or(vec![], |i| i.tops.clone())
+    }
+
+    /// Draws the scene again, large, in strips so that no big texture is ever held, and hands out their RGB rows from the top.
+    /// `share` is how much of the window's view the picture keeps, by height.
+    pub fn photo(&mut self, s: &mut Scene, skin: &str, cape: Option<&str>, [w, h]: [u32; 2], share: f32, mut rows: impl FnMut(Vec<u8>)) -> Result<()> {
+        const STRIP: u32 = 135;
+        let samples = std::mem::replace(&mut self.samples, 4);
+        let done = (|| -> Result<()> {
+            let desc = D3D11_TEXTURE2D_DESC { Width: w, Height: STRIP, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
+            let (mut strip, mut read) = (None, None);
+            unsafe {
+                self.dev.CreateTexture2D(&desc, None, Some(&mut strip))?;
+                self.dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc }, None, Some(&mut read))?;
+            }
+            let (strip, read) = (made(strip)?, made(read)?);
+            let tall = HALF_TAN * share;
+            let wide = tall * w as f32 / h as f32;
+            for top in (0..h).step_by(STRIP as usize) {
+                let centre = tall - (top as f32 + STRIP as f32 / 2.0) / h as f32 * 2.0 * tall;
+                s.crop = Some([wide, tall * STRIP as f32 / h as f32, 0.0, centre]);
+                self.render(s, skin, cape, (w, STRIP), &strip)?;
+                let keep = STRIP.min(h - top);
+                let mut px = Vec::with_capacity((w * keep * 3) as usize);
+                unsafe {
+                    self.ctx.CopyResource(&read, &strip);
+                    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                    self.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                    for y in 0..keep {
+                        let row = std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch) as usize), w as usize * 4);
+                        px.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]));
+                    }
+                    self.ctx.Unmap(&read, 0);
+                }
+                rows(px);
+            }
+            Ok(())
+        })();
+        s.crop = None;
+        self.samples = samples;
+        self.targets = None;
+        unsafe { self.ctx.Flush() };
+        done
     }
 
     pub fn render(&mut self, s: &Scene, skin: &str, cape: Option<&str>, size: (u32, u32), to: &ID3D11Texture2D) -> Result<()> {
@@ -489,9 +578,15 @@ impl Gfx {
         let glow = mix(glow, [1.0, 0.52, 0.2], if room > 0.0 { 1.0 } else { 0.0 });
         let dark = if room > 0.0 { room * 0.5 } else { 1.0 - day };
         let lamp = |x: f32| four(glow.map(|c| c * dark * (2.3 + 0.16 * (s.clock * 7.0 + x).sin())), 0.0);
+        let [hx, hy, cx, cy] = s.crop.unwrap_or([HALF_TAN * aspect, HALF_TAN, 0.0, 0.0]);
+        let mut lens = perspective(hy, hx / hy, s.near(), 1200.0);
+        (lens.0[2][0], lens.0[2][1]) = (cx / hx, cy / hy);
+        // The sky is traced through the same part of the view, by leaning its rays.
+        let mut lean = shift([0.0; 3]);
+        (lean.0[2][0], lean.0[2][1]) = (-cx, -cy);
         let f = Frame {
-            vp: view * perspective(HALF_TAN, aspect, s.near(), 1200.0),
-            sun_vp, cam_rot,
+            vp: view * lens,
+            sun_vp, cam_rot: lean * cam_rot,
             cam: four(s.eye, s.clock),
             sun_dir: four(sun_dir, s.painted),
             sun: four(mix(mix([0.42, 0.52, 0.86], mix([1.0, 0.96, 0.88], [1.0, 0.68, 0.42], dusk), day).map(|c| c * (0.5 + day * 0.72) * (1.0 - gloom * 0.7)), [1.0, 0.95, 0.87], room), 0.0),
@@ -502,7 +597,7 @@ impl Gfx {
             high: four(dull(mix([0.03, 0.045, 0.13], [0.46, 0.67, 0.98], day)), 1.0),
             low: four(dull(mix([0.11, 0.14, 0.30], [0.80, 0.89, 0.99], day)), 1.0),
             warm: [1.0, 0.66, 0.47, dusk * 0.85],
-            lens: [HALF_TAN * aspect, HALF_TAN, (1.0 - day * 1.6).max(0.0), 1.0 / SHADOW as f32],
+            lens: [hx, hy, (1.0 - day * 1.6).max(0.0), 1.0 / SHADOW as f32],
         };
         self.put(&self.frame, &f);
         const TILE: [f32; 4] = [1.0 / 16.0, 1.0 / 16.0, 0.0, 0.0];
@@ -514,6 +609,7 @@ impl Gfx {
         let rings: Vec<(&str, [f32; 4])> = std::iter::once((s.biome.as_str(), [s.now_ring[0], s.now_ring[1], 1.0, 0.0])).chain(s.old.as_deref().map(|o| (o, [s.old_ring[0], s.old_ring[1], 1.0, 0.0]))).collect();
         let limbs = if s.slim { 12 } else { 0 };
         let blocks: Vec<M4> = s.portal_blocks().collect();
+        let prizes = self.shelve(s);
         let mut beasts = vec![];
         if s.animals && !s.wardrobe() && !s.island_edit && s.act != Act::Inside {
             for (b, ring) in &rings {
@@ -524,6 +620,32 @@ impl Gfx {
             }
         }
         self.clock = s.clock;
+        // The New Year look. Nothing of it is part of an island, so the player's own stays as it is.
+        let (mut bits, mut sparks) = (vec![], vec![]);
+        let party = s.party.filter(|_| !s.wardrobe() && !s.island_edit && s.act != Act::Inside);
+        let glowing = if let Some((look, show)) = party {
+            if self.number.is_none() {
+                self.number = upload(&self.dev, &party::number())?;
+            }
+            bits = party::lanterns(look, s.clock);
+            if s.player_visible {
+                bits.extend(party::hat(look, 8.0, shift([0.0, 8.0, 0.0]) * s.limbs[0]));
+            }
+            for (kind, n, world) in &beasts {
+                if let Some((at, wide)) = kind.crown(*n) {
+                    bits.extend(party::hat(look, wide, shift(at) * *world));
+                }
+            }
+            if s.motion {
+                sparks = party::fireworks(look, s.clock, show);
+                if (0.0..5.0).contains(&s.confetti) {
+                    bits.extend(party::confetti(look, s.confetti, PORTAL));
+                }
+            }
+            Some(self.texture(if look == party::Look::Gold { "block/glowstone" } else { "block/redstone_lamp_on" }))
+        } else {
+            None
+        };
 
         unsafe {
             let c = &self.ctx;
@@ -556,6 +678,11 @@ impl Gfx {
             for m in &blocks {
                 self.draw(&self.block, &Obj { world: *m, ..plain });
             }
+            for (n, world) in &prizes {
+                if let Some(b) = self.trophies.get(n) {
+                    self.draw(b, &Obj { world: *world, ..plain });
+                }
+            }
             self.draw_freight(s, &plain);
             self.draw_cart(s, &plain);
             if s.player_visible {
@@ -583,7 +710,10 @@ impl Gfx {
             self.with(Ps::Card);
             self.bind(1, celestial);
             let at = [s.eye[0] + if night { 215.0 } else { 150.0 }, s.eye[1] - if night { 83.0 } else { 70.0 }, s.eye[2] - 890.0];
-            self.draw(&self.card, &Obj { world: scale(170.0, 170.0, 1.0) * cam_rot * shift(at), tint: four([1.0 - gloom * 1.8; 3], 1.0), uv: [1.0, 1.0, 0.0, 0.0], ..plain });
+            // The number has the moon's place.
+            if party.is_none() {
+                self.draw(&self.card, &Obj { world: scale(170.0, 170.0, 1.0) * cam_rot * shift(at), tint: four([1.0 - gloom * 1.8; 3], 1.0), uv: [1.0, 1.0, 0.0, 0.0], ..plain });
+            }
 
             /* land, player, portal frame */
             self.state(&self.write, Some(0));
@@ -591,6 +721,11 @@ impl Gfx {
             self.draw_land(s, &rings, &plain);
             for m in &blocks {
                 self.draw(&self.block, &Obj { world: *m, ..plain });
+            }
+            for (n, world) in &prizes {
+                if let Some(b) = self.trophies.get(n) {
+                    self.draw(b, &Obj { world: *world, ..plain });
+                }
             }
             self.draw_freight(s, &plain);
             self.with(Ps::Skin);
@@ -622,6 +757,20 @@ impl Gfx {
                 }
             }
 
+            if let (Some(t), Some(m)) = (glowing, &self.number) {
+                self.state(&self.write, None);
+                self.with(Ps::Card);
+                self.bind(1, t);
+                let float = (s.clock * 0.5).sin() * 0.4;
+                if s.photo.is_some() || s.number && s.page == Page::Home {
+                    self.draw(m, &Obj { world: turn(0.0, NUMBER.1, 0.0) * shift([NUMBER.0[0], NUMBER.0[1] + float, NUMBER.0[2]]), ..plain });
+                }
+                self.with(Ps::Cloud);
+                for (world, tint) in &bits {
+                    self.draw(&self.block, &Obj { world: *world, tint: *tint, ..plain });
+                }
+            }
+
             /* see-through things, far to near */
             self.state(&self.read, Some(1));
             if let Some(cl) = &self.clouds {
@@ -633,6 +782,9 @@ impl Gfx {
                     self.draw(cl, &Obj { world: scale(12.0 * k, 4.0, 12.0 * k) * shift([-40.0 + (s.clock * k) % 120.0, y, -330.0]), tint, ..plain });
                 }
                 self.state(&self.read, Some(1));
+            }
+            for (world, tint) in &sparks {
+                self.draw(&self.block, &Obj { world: *world, tint: *tint, ..plain });
             }
             self.with(Ps::Water);
             if !s.wardrobe() {

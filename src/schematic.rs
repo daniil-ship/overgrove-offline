@@ -133,7 +133,7 @@ impl HuffTable {
     }
 }
 
-fn inflate_raw(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn inflate_raw(data: &[u8]) -> Result<Vec<u8>, String> {
     const LEN_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
     const LEN_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
     const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
@@ -270,7 +270,7 @@ pub fn maybe_gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
-enum Nbt {
+pub(crate) enum Nbt {
     Byte(i8),
     Short(i16),
     Int(i32),
@@ -286,7 +286,7 @@ enum Nbt {
 }
 
 impl Nbt {
-    fn as_i32(&self) -> Option<i32> {
+    pub(crate) fn as_i32(&self) -> Option<i32> {
         match self {
             Nbt::Byte(v) => Some(*v as i32),
             Nbt::Short(v) => Some(*v as i32),
@@ -295,19 +295,19 @@ impl Nbt {
             _ => None,
         }
     }
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Nbt::String(s) => Some(s),
             _ => None,
         }
     }
-    fn as_compound(&self) -> Option<&HashMap<String, Nbt>> {
+    pub(crate) fn as_compound(&self) -> Option<&HashMap<String, Nbt>> {
         match self {
             Nbt::Compound(m) => Some(m),
             _ => None,
         }
     }
-    fn as_list(&self) -> Option<&[Nbt]> {
+    pub(crate) fn as_list(&self) -> Option<&[Nbt]> {
         match self {
             Nbt::List(l) => Some(l),
             _ => None,
@@ -404,7 +404,7 @@ impl<'a> NbtReader<'a> {
     }
 }
 
-fn parse_nbt(bytes: &[u8]) -> Result<HashMap<String, Nbt>, String> {
+pub(crate) fn parse_nbt(bytes: &[u8]) -> Result<HashMap<String, Nbt>, String> {
     let mut r = NbtReader { data: bytes, pos: 0 };
     if r.u8()? != 10 {
         return Err("Schematic root is not an NBT compound.".into());
@@ -418,7 +418,7 @@ fn parse_nbt(bytes: &[u8]) -> Result<HashMap<String, Nbt>, String> {
 
 /* ---------- Block normalization & format decoders ---------- */
 
-fn normalize_block(raw: &str) -> Option<String> {
+pub(crate) fn normalize_block(raw: &str) -> Option<String> {
     let no_ns = raw.strip_prefix("minecraft:").unwrap_or(raw);
     let base = no_ns.split('[').next().unwrap_or(no_ns).trim();
     if base.is_empty() || matches!(base, "air" | "cave_air" | "void_air" | "barrier" | "structure_void" | "light") {
@@ -516,7 +516,7 @@ fn decode_litematic(root: &HashMap<String, Nbt>) -> Result<Blocks, String> {
             Some(Nbt::LongArray(l)) => l,
             _ => return Err("Missing BlockStates in .litematic.".into()),
         };
-        let pal_names: Vec<Option<String>> = palette.iter().map(|e| e.as_compound().and_then(|m| m.get("Name")).and_then(Nbt::as_str).and_then(normalize_block)).collect();
+        let pal_names: Vec<Option<String>> = palette.iter().map(|e| e.as_compound().and_then(|m| ["Name", "id", ""].iter().find_map(|k| m.get(*k))).or(Some(e)).and_then(Nbt::as_str).and_then(normalize_block)).collect();
         let bits = ((palette.len().saturating_sub(1)).max(1).ilog2() as usize + 1).max(2);
         let mask = (1u64 << bits) - 1;
         let total = ax * ay * az;

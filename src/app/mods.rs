@@ -481,7 +481,11 @@ impl App {
         });
     }
     pub(super) fn build_from_code(&mut self) {
-        match Shared::read(&win::clipboard()) {
+        let code = win::clipboard();
+        if code.trim().starts_with("OGI1:") {
+            return self.read_invite(&code);
+        }
+        match Shared::read(&code) {
             Err(e) => self.say(e),
             Ok(s) => {
                 self.sheet = None;

@@ -3,7 +3,7 @@ use std::{path::Path, sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}};
 use windows::{
     Win32::{
         Foundation::*,
-        System::{Com::{StructuredStorage::PROPVARIANT, *}, DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
+        System::{Com::{StructuredStorage::PROPVARIANT, *}, DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Shutdown::ShutdownBlockReasonCreate},
         UI::{Shell::{Common::*, PropertiesSystem::*, *}, WindowsAndMessaging::*},
     },
     core::*,
@@ -51,6 +51,23 @@ pub fn received(h: HWND, l: LPARAM) -> Option<Ask> {
     let words = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) }).into_owned();
     let (id, join) = words.split_once('\n')?;
     Some(Ask { id: id.into(), join: (!join.is_empty()).then(|| join.into()) })
+}
+
+/* ---------- progress on the taskbar button ---------- */
+pub const CLEAR: u8 = 0;
+pub const UNKNOWN: u8 = 1;
+pub const FILLING: u8 = 2;
+pub const RED: u8 = 4;
+/// Only from the window's own thread. Windows without a taskbar just says no.
+pub fn progress(h: HWND, percent: u32, state: u8) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(list) = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else { return };
+        let _ = list.SetProgressState(h, TBPFLAG(state as i32));
+        if state == FILLING || state == RED {
+            let _ = list.SetProgressValue(h, percent as u64, 100);
+        }
+    }
 }
 
 /* ---------- shortcuts ---------- */
@@ -127,6 +144,12 @@ fn icon(h: HWND, how: NOTIFY_ICON_MESSAGE) -> bool {
     unsafe {
         d.hIcon = GetModuleHandleW(None).and_then(|m| LoadIconW(Some(m.into()), PCWSTR(1 as _))).unwrap_or_default();
         Shell_NotifyIconW(how, &d).as_bool()
+    }
+}
+/// Tells Windows, while it shuts down, why it should wait for us.
+pub fn hold_shutdown(h: HWND) {
+    if overgrove_core::server_alive() {
+        let _ = unsafe { ShutdownBlockReasonCreate(h, w!("Saving the world of your Minecraft server")) };
     }
 }
 pub fn away() -> bool {

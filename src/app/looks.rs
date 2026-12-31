@@ -228,6 +228,12 @@ impl App {
         let bar_w = pose_widths.iter().sum::<f32>() + pause_w + 20.0;
         let bar = r(stage_cx - bar_w / 2.0, h - 76.0, bar_w, 44.0);
         u.panel(bar, 14.0);
+        let photo_w = u.button_width("Photo", false, false);
+        // Beside the poses, or above the hint where there is no room.
+        let at = if bar.x > 40.0 + photo_w { [28.0, h - 74.0] } else { [stage_cx - photo_w / 2.0, h - 160.0] };
+        if u.button("open photo", r(at[0], at[1], photo_w, 40.0), Kind::Quiet, None, "Photo", "Take a picture of your player", true) {
+            self.open_photo();
+        }
         let mut px = bar.x + 6.0;
         for (i, (pose, label)) in poses.iter().enumerate() {
             let bw = pose_widths[i];

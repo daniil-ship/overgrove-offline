@@ -25,7 +25,7 @@ fn spread(n: u32) -> u32 {
     let n = (n ^ (n >> 12)).wrapping_mul(0x297A_2D39);
     n ^ (n >> 15)
 }
-fn share(n: u32) -> f32 {
+pub fn share(n: u32) -> f32 {
     (spread(n) % 10_000) as f32 / 10_000.0
 }
 /// How tall one picture of rain or snow hangs, in blocks.
@@ -177,6 +177,12 @@ pub fn animals(biome: &str) -> &'static [Animal] {
     }
 }
 impl Animal {
+    /// The middle of the top of its head and how wide that is, if this part is the head.
+    pub fn crown(&self, part: usize) -> Option<(V3, f32)> {
+        let p = &self.parts[part];
+        let Cube(_, [x, y, z], [w, _, d], _) = &p.cubes[0];
+        (p.role == Head && !p.over).then(|| ([x + *w as f32 / 2.0, -y, -(z + *d as f32 / 2.0)], *w as f32))
+    }
     /// One mesh for each part, and whether it wears the second picture.
     pub fn meshes(&self) -> Vec<(Mesh, bool)> {
         self.parts
@@ -208,11 +214,13 @@ pub struct Herd {
     ground: Ground,
     keep_off: [i32; 2],
     beasts: Vec<Beast>,
+    /// Blocks a trophy stands on.
+    pub taken: Vec<[i32; 2]>,
     clock: f32,
 }
 impl Herd {
     pub fn new(biome: &str, ground: Ground, spawn: Option<[i32; 3]>) -> Herd {
-        let mut h = Herd { ground, keep_off: spawn.map_or([0, 0], |s| [s[0], s[2]]), beasts: vec![], clock: 0.0 };
+        let mut h = Herd { ground, keep_off: spawn.map_or([0, 0], |s| [s[0], s[2]]), beasts: vec![], clock: 0.0, taken: vec![] };
         for (n, kind) in animals(biome).iter().enumerate() {
             let n = n as u32;
             // The first free block that is neither on the edge nor beside the player.
@@ -230,7 +238,7 @@ impl Herd {
     }
     fn steps(&self, from: [i32; 2]) -> impl Iterator<Item = [i32; 2]> + '_ {
         let y = self.ground.at(from);
-        [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().map(move |d| [from[0] + d[0], from[1] + d[1]]).filter(move |&n| matches!((self.ground.at(n), y), (Some(a), Some(b)) if (a - b).abs() <= 1))
+        [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().map(move |d| [from[0] + d[0], from[1] + d[1]]).filter(move |&n| matches!((self.ground.at(n), y), (Some(a), Some(b)) if (a - b).abs() <= 1) && !self.taken.contains(&n))
     }
     pub fn step(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
@@ -262,6 +270,15 @@ impl Herd {
                 b.to = if walking && luck < 0.8 && ways.contains(&ahead) { ahead } else { ways[spread(seed + 31) as usize % ways.len()] };
             }
         }
+    }
+    pub fn player(&self) -> [i32; 2] {
+        self.keep_off
+    }
+    pub fn ground(&self) -> &Ground {
+        &self.ground
+    }
+    pub fn standing(&self) -> Vec<[i32; 2]> {
+        self.beasts.iter().flat_map(|b| [b.from, b.to]).collect()
     }
     /// Every part of every animal in `self.kinds()` order: which animal, which part, and where.
     pub fn parts(&self, ring: [f32; 4]) -> Vec<(&'static Animal, usize, M4)> {

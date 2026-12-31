@@ -320,6 +320,10 @@ fn shareable(line: &str) -> bool {
 }
 
 impl Shared {
+    /// The instance an invite describes: these Modrinth mod versions and nothing else.
+    pub fn of_mods(n: String, v: String, l: Loader, lv: Option<String>, versions: &[String]) -> Shared {
+        Shared { n, v, l, lv, m: versions.iter().map(|x| format!("m{x}")).collect(), h: vec![], o: vec![] }
+    }
     /// The code, and how many things it can't carry because they aren't from Modrinth or Horizon's library.
     pub fn code(i: &Instance, place: &Place) -> Result<(String, usize), String> {
         let horizon = i.loader == Loader::Horizon;
@@ -351,7 +355,7 @@ impl Shared {
             s.n = "Shared instance".into();
         }
         let ids = s.m.is_ascii() && s.m.len().is_multiple_of(9) && s.m.len() <= 9 * 1000 && s.m.chars().all(|c| c.is_ascii_alphanumeric());
-        let ok = plain(&s.v) && s.lv.as_deref().is_none_or(plain) && ids && s.h.len() <= 1000 && s.o.iter().all(|l| shareable(l));
+        let ok = s.l != Loader::Bedrock && plain(&s.v) && s.lv.as_deref().is_none_or(plain) && ids && s.h.len() <= 1000 && s.o.iter().all(|l| shareable(l));
         if ok { Ok(s) } else { Err(bad.into()) }
     }
     /// A new instance with everything in it, and how many things Modrinth no longer has.

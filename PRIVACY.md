@@ -1,6 +1,6 @@
 # Privacy
 
-The same words are in Overgrove, under Settings, Privacy.
+The same words are in Overgrove, under Settings, About.
 
 ## Overgrove keeps to this PC
 
@@ -14,9 +14,13 @@ Mojang and Microsoft, for the game, for signing in and for the list of your Real
 
 You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it. Horizon builds for Minecraft 26.3 can only read the sign-in from a file, so it lies in Overgrove's folder for the seconds until the game has started.
 
+## Playing with friends
+
+A server you start runs on this PC. Friends on the same Wi-Fi connect straight to it. With e4mc they connect through e4mc's service, which then sees your and their network addresses. An invite code holds your server's address, so give it only to people you trust.
+
 ## Discord
 
-Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn any of this off under Game.
+Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn it off under Overgrove.
 
 ## Bug reports
 

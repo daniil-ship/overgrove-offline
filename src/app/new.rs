@@ -16,6 +16,7 @@ pub struct New {
     /// The Minecraft versions Horizon has builds of, and which of them.
     horizon: Option<Result<Vec<String>, String>>,
     horizon_asked: bool,
+    bedrock_asked: bool,
     horizon_at: usize,
     found: Option<Vec<Found>>,
 }
@@ -239,7 +240,19 @@ impl App {
             }
             bx += bw + 4.0;
         }
+        let bw = u.measure("Bedrock", 15.0, true) + 24.0;
+        if bx + bw > x + iw + 2.0 {
+            bx = x - 2.0;
+            by += 44.0;
+        }
+        if self.choice(u, "Bedrock", r(bx, by, bw, 38.0), self.loader == Loader::Bedrock) {
+            self.loader = Loader::Bedrock;
+        }
         let mut y = by + 48.0;
+        if self.loader == Loader::Bedrock {
+            let fresh = !std::mem::replace(&mut self.fresh.bedrock_asked, true);
+            return self.bedrock_new(u, x, y, iw, foot, fresh);
+        }
         if self.loader == Loader::Horizon {
             y += u.block("Horizon is Minecraft: Java Edition written again in Rust, open source (LGPL-3.0). Overgrove gets its official Windows builds from github.com/horizon-rust/horizon. The newest build also joins servers from 1.20.2 on.", x, y + 4.0, iw, 14.0, false, t.soft) + 18.0;
             let half = (iw - 8.0) / 2.0;

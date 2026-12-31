@@ -103,6 +103,9 @@ fn seen(c: Rgba, t: &Theme, least: f32) -> Rgba {
     (0..=20).map(|k| mix(c, t.ink, k as f32 / 20.0)).find(|c| contrast(*c, t.panel) >= least).unwrap_or(t.ink)
 }
 
+/// The New Year looks. They bring their own accent.
+pub const GOLD: Theme = Theme { ink: hex(0xFFF8E8), soft: hex(0xC3C5D6), panel: hex(0x141A30), sunk: hex(0x222A47), hover: hex(0x2E3859), leaf: hex(0xE6C67C), leaf_hover: hex(0xF1D899), on_leaf: hex(0x1C1504), leaf_ink: hex(0xE6C67C), bad: hex(0xFF9A8F), ring: hex(0xFFE9B0) };
+pub const LUNAR: Theme = Theme { ink: hex(0xFFF3DF), soft: hex(0xEBC3AE), panel: hex(0x4A0F15), sunk: hex(0x64191F), hover: hex(0x7A242A), leaf: hex(0xF2C14E), leaf_hover: hex(0xF8D377), on_leaf: hex(0x3A0A0E), leaf_ink: hex(0xF2C14E), bad: hex(0xFFB9A6), ring: hex(0xFFE3A0) };
 pub fn theme_for(dark: bool, accent: &str) -> Theme {
     let mut t = if dark { NIGHT } else { DAY };
     if let Some(c) = colour(accent) {
@@ -149,6 +152,12 @@ pub enum Key {
     Delete,
     Char(char),
     Paste,
+    Up,
+    Down,
+    /// Ctrl+K.
+    Find,
+    /// Ctrl+Enter: the other thing a row can do.
+    Second,
 }
 
 /// A small spring that can be sent somewhere else at any moment.
@@ -176,6 +185,7 @@ pub enum Role {
     Switch,
     Field,
     Text,
+    Progress,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Node {
@@ -192,7 +202,16 @@ struct Photo {
     used: u64,
 }
 
+/// A label to point out for a moment, found by its words.
+pub struct Mark {
+    pub words: &'static str,
+    pub left: f32,
+}
+
 pub struct Ui {
+    pub mark: Option<Mark>,
+    /// The list being drawn, so a marked label can be scrolled into view.
+    listed: Option<(u64, Rect, f32)>,
     ctx: ID2D1DeviceContext,
     factory: ID2D1Factory,
     dw: IDWriteFactory5,
@@ -307,7 +326,7 @@ impl Ui {
             let dw: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             Ok(Ui {
                 fonts: fonts(&dw)?, factory: factory.cast()?, ctx, dw, brush, layouts: HashMap::new(), icons: HashMap::new(), bitmaps: HashMap::new(), ease: HashMap::new(), photos: HashMap::new(), frame: 0, nodes: vec![], asked: vec![], typed: vec![],
-                theme: DAY, alpha: 1.0, live: true, size: [1280.0, 800.0], dt: 0.0, motion: true, mouse: [-1.0; 2], down: false, click: None, press: None, rpress: None, rdown: false, rclick: None, began: [-1.0; 2], rbegan: [-1.0; 2], wheel: 0.0, keys: vec![], focus: None, keyboard: false,
+                mark: None, listed: None, theme: DAY, alpha: 1.0, live: true, size: [1280.0, 800.0], dt: 0.0, motion: true, mouse: [-1.0; 2], down: false, click: None, press: None, rpress: None, rdown: false, rclick: None, began: [-1.0; 2], rbegan: [-1.0; 2], wheel: 0.0, keys: vec![], focus: None, keyboard: false,
                 order: vec![], hand: false, beam: false, over: false, tip: None, clip: None, time: 0.0, moving: false,
                 lang: Lang::En,
             })
@@ -329,6 +348,8 @@ impl Ui {
         }
         self.order.clear();
         self.nodes.clear();
+        self.listed = None;
+        self.mark = self.mark.take().filter(|m| m.left > 0.0);
         self.frame += 1;
         self.moving = false;
         (self.hand, self.beam, self.over, self.tip, self.alpha, self.live) = (false, false, false, None, 1.0, true);
@@ -520,7 +541,30 @@ impl Ui {
     fn text_raw(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) {
         let (l, tw, th) = self.layout(s, size, bold, w, 0);
         self.read_out(s, r(x, y, tw.min(w), th));
+        if self.mark.as_ref().is_some_and(|m| m.words == s) {
+            self.point_out(r(x, y, tw.min(w), th));
+        }
         unsafe { self.ctx.DrawTextLayout(v2(x, y), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
+    }
+    /// Whatever the screen reader and Tab found so far is covered by what comes next.
+    pub fn cover(&mut self) {
+        self.order.clear();
+        self.nodes.clear();
+    }
+    fn point_out(&mut self, a: Rect) {
+        let Some(left) = self.mark.as_mut().map(|m| {
+            m.left -= self.dt.min(0.05);
+            m.left
+        }) else {
+            return;
+        };
+        // Only while the page is still coming in, so it can be scrolled by hand afterwards.
+        if let Some((k, view, at)) = self.listed.filter(|_| left > 1.6) {
+            self.ease.insert(k ^ 9, Ease { x: (at + a.y - view.y - 60.0).max(0.0), v: 0.0 });
+        }
+        let c = self.theme.leaf;
+        self.fill(r(a.x - 8.0, a.y - 6.0, a.w + 16.0, a.h + 12.0), 10.0, [c[0], c[1], c[2], 0.28]);
+        self.moving = true;
     }
     /// Wraps, and returns its height.
     pub fn block(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) -> f32 {
@@ -850,6 +894,7 @@ impl Ui {
         to = to.clamp(0.0, max);
         self.ease.insert(k ^ 9, Ease { x: to, v: 0.0 });
         let at = self.ease(k, to);
+        self.listed = Some((k, view, at));
         if max > 0.0 {
             let h = (view.h * view.h / content).max(30.0);
             let y = view.y + (view.h - h) * (at / max).clamp(0.0, 1.0);

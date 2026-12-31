@@ -76,7 +76,7 @@ pub fn repair(root: &Path, instance: &Instance, progress: Progress) -> Result<Re
     let done = std::sync::atomic::AtomicU64::new(0);
     let report = |n: i64| {
         let all = done.fetch_add(n as u64, Relaxed).wrapping_add(n as u64);
-        if !progress("Downloading damaged files", 0.6 + 0.2 * (all as f32 / size.max(1) as f32).min(1.0)) {
+        if !progress(&format!("Downloading damaged files{}", net::amount(all, size)), 0.6 + 0.2 * (all as f32 / size.max(1) as f32).min(1.0)) {
             cancel.store(true, Relaxed);
         }
     };

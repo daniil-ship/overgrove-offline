@@ -7,7 +7,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        LazyLock, Mutex,
+        Condvar, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     thread,
@@ -15,7 +15,10 @@ use std::{
 };
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-const THREADS: usize = 12;
+/// Connections in all, however many things download at once: polite to the servers.
+const CONNECTIONS: usize = 24;
+/// Smaller files are fetched again from the start; for bigger ones a broken download goes on where it stopped.
+const RESUME: u64 = 1 << 20;
 const TRIES: u32 = 4;
 pub(crate) const CANCELLED: &str = "Cancelled";
 
@@ -28,8 +31,8 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         // A stalled download is retried instead of hanging.
         .timeout_per_read(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(3600)))
-        .max_idle_connections(THREADS * 2)
-        .max_idle_connections_per_host(THREADS)
+        .max_idle_connections(CONNECTIONS)
+        .max_idle_connections_per_host(CONNECTIONS)
         .build()
         .into()
 });
@@ -96,29 +99,113 @@ fn disk(path: &Path, e: std::io::Error) -> String {
     format!("Couldn't write {}: {e}. Check free disk space and that antivirus isn't blocking it.", path.display())
 }
 
+/// ", 3.4 of 40.0 MB": how a status line says how far a download is. Empty when the size isn't known.
+pub fn amount(done: u64, total: u64) -> String {
+    let mb = |b: u64| b as f64 / (1 << 20) as f64;
+    if total == 0 { String::new() } else { format!(", {:.1} of {:.1} MB", mb(done.min(total)), mb(total)) }
+}
+
+static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+/// One of the connections, given back when dropped.
+struct Slot;
+impl Slot {
+    fn take(cancel: &AtomicBool) -> Option<Slot> {
+        let mut busy = lock(&BUSY.0);
+        while *busy >= CONNECTIONS {
+            if cancel.load(Relaxed) {
+                return None;
+            }
+            busy = BUSY.1.wait_timeout(busy, Duration::from_millis(100)).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        *busy += 1;
+        Some(Slot)
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *lock(&BUSY.0) -= 1;
+        BUSY.1.notify_one();
+    }
+}
+
+/// The file a download is written to. A big one has a steady name, so a later try finds what already came.
+/// Nobody else can open it meanwhile; a second download of the same thing gets a name of its own.
+fn part_file(job: &Job, name: &str) -> Result<(PathBuf, fs::File, bool), (String, bool)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    static SERIAL: AtomicUsize = AtomicUsize::new(0);
+    // Only what can be checked afterwards is worth going on with.
+    if job.size >= RESUME {
+        let part = job.path.with_file_name(format!("{name}.part"));
+        if let Ok(f) = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(&part) {
+            return Ok((part, f, true));
+        }
+    }
+    let part = job.path.with_file_name(format!("{name}.{}-{}.part", std::process::id(), SERIAL.fetch_add(1, Relaxed)));
+    let f = fs::File::create(&part).map_err(|e| (disk(&part, e), false))?;
+    Ok((part, f, false))
+}
+
 /// One attempt. `Err((message, worth_retrying))`.
 fn attempt(job: &Job, cancel: &AtomicBool, got: &mut u64, on_bytes: &dyn Fn(i64)) -> Result<(), (String, bool)> {
-    static SERIAL: AtomicUsize = AtomicUsize::new(0);
     let name = job.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let name = name.trim_end_matches(".new");
-    let res = AGENT.get(&job.url).call().map_err(|e| match e {
-        ureq::Error::StatusCode(c) => (format!("Couldn't download {name}: the server answered {c}. Try again later."), c >= 500 || c == 429),
-        e => (format!("Couldn't download {name}. Check your internet connection and try again. ({e})"), true),
-    })?;
+    let _slot = Slot::take(cancel).ok_or((CANCELLED.to_string(), false))?;
     if let Some(dir) = job.path.parent() {
         fs::create_dir_all(dir).map_err(|e| (disk(dir, e), false))?;
     }
-    let part = job.path.with_file_name(format!("{name}.{}-{}.part", std::process::id(), SERIAL.fetch_add(1, Relaxed)));
+    let (part, mut out, steady) = part_file(job, name)?;
+    // Set when what came so far is good and only the connection wasn't.
+    let mut keep = false;
     let result = (|| {
-        let mut out = fs::File::create(&part).map_err(|e| (disk(&part, e), false))?;
-        let mut body = res.into_body().into_reader();
+        let mut have = if steady { out.metadata().map_or(0, |m| m.len()) } else { 0 };
+        if have >= job.size {
+            have = 0;
+        }
+        let mut request = AGENT.get(&job.url);
+        if have > 0 {
+            request = request.header("Range", format!("bytes={have}-"));
+        }
+        let res = request.call().map_err(|e| {
+            keep = true;
+            match e {
+                // What we have doesn't fit what the server has: start over.
+                ureq::Error::StatusCode(416) => {
+                    keep = false;
+                    (format!("Couldn't go on with {name}. Try again."), true)
+                }
+                ureq::Error::StatusCode(c) => (format!("Couldn't download {name}: the server answered {c}. Try again later."), c >= 500 || c == 429),
+                e => (format!("Couldn't download {name}. Check your internet connection and try again. ({e})"), true),
+            }
+        })?;
+        let goes_on = res.status().as_u16() == 206 && res.headers().get("Content-Range").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with(&format!("bytes {have}-")));
+        if !goes_on {
+            have = 0;
+        }
         let mut hash = Sha1::new();
         let mut buf = vec![0; 32 * 1024];
+        out.set_len(have).map_err(|e| (disk(&part, e), false))?;
+        // What is already there is hashed too, so the whole file is checked.
+        let mut left = have;
+        while left > 0 {
+            let n = out.read(&mut buf).map_err(|e| (disk(&part, e), false))?;
+            if n == 0 {
+                return Err((format!("{name} changed while it was read. Try again."), true));
+            }
+            hash.update(&buf[..n]);
+            left -= n as u64;
+        }
+        *got += have;
+        on_bytes(have as i64);
+        let mut body = res.into_body().into_reader();
         loop {
             if cancel.load(Relaxed) {
+                keep = true;
                 return Err((CANCELLED.into(), false));
             }
-            let n = body.read(&mut buf).map_err(|e| (format!("The download of {name} broke off. Check your internet connection. ({e})"), true))?;
+            let n = body.read(&mut buf).map_err(|e| {
+                keep = true;
+                (format!("The download of {name} broke off. Check your internet connection. ({e})"), true)
+            })?;
             if n == 0 {
                 break;
             }
@@ -127,17 +214,25 @@ fn attempt(job: &Job, cancel: &AtomicBool, got: &mut u64, on_bytes: &dyn Fn(i64)
             *got += n as u64;
             on_bytes(n as i64);
         }
-        drop(out);
+        if job.size != 0 && *got < job.size {
+            keep = true;
+            return Err((format!("The download of {name} broke off. Check your internet connection."), true));
+        }
         if job.size != 0 && *got != job.size || job.sha1.as_ref().is_some_and(|s| !hex(&hash.finalize()).eq_ignore_ascii_case(s)) {
             return Err((format!("{name} arrived damaged. Try again."), true));
         }
-        match fs::rename(&part, &job.path) {
-            // A running game can hold the old file open; that's fine if it's already right.
-            Err(e) if !job.present() => Err((disk(&job.path, e), false)),
-            _ => Ok(()),
-        }
+        Ok(())
     })();
-    let _ = fs::remove_file(&part); // gone already after a successful rename
+    let small = out.metadata().map_or(true, |m| m.len() < RESUME);
+    drop(out);
+    let result = result.and_then(|()| match fs::rename(&part, &job.path) {
+        // A running game can hold the old file open; that's fine if it's already right.
+        Err(e) if !job.present() => Err((disk(&job.path, e), false)),
+        _ => Ok(()),
+    });
+    if result.is_ok() || !(steady && keep) || small {
+        let _ = fs::remove_file(&part); // gone already after a successful rename
+    }
     result
 }
 
@@ -168,10 +263,13 @@ pub(crate) fn download_all(jobs: &[Job], cancel: &AtomicBool, on_bytes: &(dyn Fn
     let failed = Mutex::new(None);
     let stop = AtomicBool::new(false);
     let done = AtomicU64::new(0);
+    // Biggest first, so the last file to arrive is a small one.
+    let mut order: Vec<&Job> = jobs.iter().collect();
+    order.sort_by_key(|j| std::cmp::Reverse(j.size));
     thread::scope(|s| {
-        for _ in 0..THREADS.min(jobs.len()) {
+        for _ in 0..CONNECTIONS.min(jobs.len()) {
             s.spawn(|| {
-                while let Some(job) = jobs.get(next.fetch_add(1, Relaxed)) {
+                while let Some(job) = order.get(next.fetch_add(1, Relaxed)) {
                     if cancel.load(Relaxed) || stop.load(Relaxed) {
                         break;
                     }
@@ -324,6 +422,47 @@ pub(crate) fn cached(url: &str, path: &Path, sha1: Option<&str>) -> Result<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server of one file that breaks off the first answer in the middle, then honours Range.
+    #[test]
+    fn a_broken_download_goes_on_where_it_stopped() {
+        use std::io::BufRead;
+        let body: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/big", server.local_addr().unwrap());
+        let sent = body.clone();
+        let asked = thread::spawn(move || {
+            let mut asked = Vec::new();
+            for (n, c) in server.incoming().take(2).enumerate() {
+                let mut c = c.unwrap();
+                let lines: Vec<String> = std::io::BufReader::new(&c).lines().map(Result::unwrap).take_while(|l| !l.is_empty()).collect();
+                let from: usize = lines.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=")?.trim_end_matches('-').parse().ok()).unwrap_or(0);
+                asked.push(from);
+                let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
+                let range = if from > 0 { format!("Content-Range: bytes {from}-{}/{}\r\n", sent.len() - 1, sent.len()) } else { String::new() };
+                write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n", sent.len() - from).unwrap();
+                let _ = c.write_all(&sent[from..if n == 0 { 2_000_000 } else { sent.len() }]);
+            }
+            asked
+        });
+        let dir = std::env::temp_dir().join(format!("overgrove-resume-{}", std::process::id()));
+        let job = Job { url, path: dir.join("big"), sha1: Some(hex(&Sha1::digest(&body))), size: body.len() as u64 };
+        let total = std::sync::atomic::AtomicI64::new(0);
+        download_all(std::slice::from_ref(&job), &AtomicBool::new(false), &|n| {
+            total.fetch_add(n, Relaxed);
+        })
+        .unwrap();
+        let asked = asked.join().unwrap();
+        assert!(asked[0] == 0 && asked[1] > 0, "{asked:?}");
+        assert_eq!(total.load(Relaxed), body.len() as i64);
+        assert!(fs::read(&job.path).unwrap() == body);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn amounts() {
+        assert_eq!((amount(3 << 19, 40 << 20), amount(5, 0)), (", 1.5 of 40.0 MB".into(), String::new()));
+    }
 
     #[test]
     fn a_file_is_checked_in_pieces() {

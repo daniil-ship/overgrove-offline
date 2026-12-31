@@ -8,7 +8,8 @@
 //!   try signin <client id>
 //! Extra knobs: MC=<version>, MEM=<mb>, CANCEL_AFTER=<seconds from the start>,
 //! NAME=<instance name> to launch an existing instance,
-//! LEAVE=1 to exit once the game is playing, without closing it.
+//! LEAVE=1 to exit once the game is playing, without closing it,
+//! INSTALL=1 to stop as soon as every file is there and the game would start, and say how long that took.
 
 use overgrove_core::*;
 use std::time::{Duration, Instant};
@@ -114,6 +115,11 @@ fn main() {
             printed = Instant::now();
         }
         match s.phase {
+            Phase::Starting if env("INSTALL").is_some() && !cancelled => {
+                println!("INSTALLED in {:.2}s, launcher peak {} MB", start.elapsed().as_secs_f32(), peak_mb());
+                launch.cancel();
+                cancelled = true;
+            }
             Phase::Playing => {
                 if env("LEAVE").is_some() {
                     drop(launch);

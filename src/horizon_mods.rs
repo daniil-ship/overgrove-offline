@@ -265,7 +265,7 @@ pub fn install(place: &Place, index: &[HorizonProject], id: &str, tick: &dyn Fn(
         let to = place.path(&item);
         let new = !to.exists();
         let got = place.list.with_file_name(format!("horizon-{}.tmp", p.id));
-        net::download(&v.file.url, &got, "", &|b| tick(&format!("Downloading {}", p.name), 0.9 * (b as f32 / v.file.size as f32).min(1.0)) && b <= v.file.size)?;
+        net::download(&v.file.url, &got, "", &|b| tick(&format!("Downloading {}{}", p.name, overgrove_core::amount(b, v.file.size)), 0.9 * (b as f32 / v.file.size as f32).min(1.0)) && b <= v.file.size)?;
         let data = fs::read(&got).map_err(|e| format!("Couldn't read the download: {e}"))?;
         if data.len() as u64 != v.file.size || !update::sha256(&data).is_some_and(|h| h.eq_ignore_ascii_case(&v.file.sha256)) {
             let _ = fs::remove_file(&got);

@@ -5,7 +5,7 @@ use std::{
     fs,
     io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed},
 };
 use zip::ZipArchive;
 
@@ -113,20 +113,25 @@ pub fn detect_javas(root: &Path) -> Vec<JavaRuntime> {
 pub fn install_adoptium(root: &Path, major: u32, progress: &dyn Fn(&str, f32) -> bool) -> Result<PathBuf, String> {
     let runtimes = root.join("runtimes");
     fs::create_dir_all(&runtimes).map_err(|e| format!("Couldn't create runtimes folder: {e}"))?;
-    let zip_path = runtimes.join(format!("adoptium-{major}.zip"));
     let list: serde_json::Value = serde_json::from_str(&net::text(&format!("https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture=x64&image_type=jdk&os=windows&vendor=eclipse"))?).unwrap_or_default();
     let package = &list[0]["binary"]["package"];
     let (Some(url), Some(sha256)) = (package["link"].as_str().filter(|u| u.starts_with("https://github.com/adoptium/")), package["checksum"].as_str()) else {
         return Err(format!("Adoptium has no Java {major} with a checksum right now. Try again later."));
     };
     let url = url.to_string();
+    let size = package["size"].as_u64().unwrap_or(0);
+    // Named by checksum, so half a download of an older release is never gone on with.
+    let zip_path = runtimes.join(format!("adoptium-{major}-{}.zip", sha256.chars().filter(char::is_ascii_hexdigit).take(12).collect::<String>()));
     let cancel = AtomicBool::new(false);
     if !progress(&format!("Downloading Java {major} from Adoptium"), 0.05) {
         return Err(CANCELLED.into());
     }
-    let job = Job { url, path: zip_path.clone(), sha1: None, size: 0 };
-    net::download(&job, &cancel, &|_| {
-        if !progress(&format!("Downloading Java {major}"), 0.45) {
+    let job = Job { url, path: zip_path.clone(), sha1: None, size };
+    let got = AtomicI64::new(0);
+    net::download(&job, &cancel, &|add| {
+        let all = (got.fetch_add(add, Relaxed) + add).max(0) as u64;
+        let at = 0.05 + 0.65 * (all as f32 / size.max(1) as f32).min(1.0);
+        if !progress(&format!("Downloading Java {major}{}", net::amount(all, size)), at) {
             cancel.store(true, Relaxed);
         }
     })?;
@@ -146,7 +151,7 @@ pub fn install_adoptium(root: &Path, major: u32, progress: &dyn Fn(&str, f32) ->
         let total = z.len().max(1);
         let mut javaw = None;
         for idx in 0..z.len() {
-            if idx % 20 == 0 && !progress(&format!("Extracting Java {major}"), 0.5 + 0.5 * (idx as f32 / total as f32)) {
+            if idx % 20 == 0 && !progress(&format!("Extracting Java {major}"), 0.7 + 0.3 * (idx as f32 / total as f32)) {
                 return Err(CANCELLED.into());
             }
             let mut entry = z.by_index(idx).map_err(|e| format!("Failed reading JDK archive: {e}"))?;

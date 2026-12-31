@@ -146,6 +146,21 @@ impl Launch {
         let spawned = thread::Builder::new().name("overgrove-launch".into()).spawn(move || {
             let root: PathBuf = std::path::absolute(&root).unwrap_or(root).components().collect();
             let run = || {
+                if instance.loader == crate::store::Loader::Bedrock {
+                    let world = join.as_deref().and_then(|j| j.strip_prefix("world:"));
+                    let done = crate::bedrock::play(instance.version == "Preview", world, &s.cancel, &|phase, text, pid| {
+                        s.pid.store(pid.unwrap_or(0), Relaxed);
+                        if phase == Phase::Playing {
+                            *lock(&s.playing_since) = Some(Instant::now());
+                        }
+                        let at = if phase == Phase::Playing { 1.0 } else { 0.9 };
+                        s.set(phase, text, at);
+                    });
+                    let since = lock(&s.playing_since).take();
+                    s.played.store(since.map_or(0, |t| t.elapsed().as_secs()), Relaxed);
+                    s.pid.store(0, Relaxed);
+                    return done;
+                }
                 if instance.auto_backup {
                     let _ = auto_backup_latest_world(&s, &root, &instance.id);
                 }
@@ -295,6 +310,9 @@ fn collect_world_files(root: &Path, at: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Set by the launcher: draws the small map kept beside a backup.
+pub static BACKUP_PICTURE: std::sync::OnceLock<fn(&Path, &Path)> = std::sync::OnceLock::new();
+
 fn auto_backup_latest_world(s: &Shared, root: &Path, instance_id: &str) -> Result<(), String> {
     let saves = store::game_dir(root, instance_id).join("saves");
     let mut latest: Option<(SystemTime, PathBuf, String)> = None;
@@ -327,12 +345,16 @@ fn auto_backup_latest_world(s: &Shared, root: &Path, instance_id: &str) -> Resul
             let mut from = fs::File::open(world_dir.join(f)).map_err(|e| e.to_string())?;
             std::io::copy(&mut from, &mut z).map_err(|e| e.to_string())?;
         }
-        z.finish().map_err(|e| e.to_string())?;
+        let out = z.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
+        out.sync_all().map_err(|e| e.to_string())?;
         fs::rename(&part, &dest).map_err(|e| e.to_string())
     })();
     if res.is_err() {
         let _ = fs::remove_file(&part);
         return res;
+    }
+    if let Some(picture) = BACKUP_PICTURE.get() {
+        picture(&world_dir, &dest);
     }
     let mut autos: Vec<(SystemTime, PathBuf)> = fs::read_dir(&backup_dir)
         .into_iter()
@@ -350,6 +372,7 @@ fn auto_backup_latest_world(s: &Shared, root: &Path, instance_id: &str) -> Resul
         .collect();
     autos.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, old) in autos.into_iter().skip(3) {
+        let _ = fs::remove_file(old.with_extension("png"));
         let _ = fs::remove_file(old);
     }
     Ok(())
@@ -732,7 +755,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                     let add = add.max(0) as u64;
                     let cur = got.fetch_add(add, Relaxed) + add;
                     let frac = if asset.size > 0 { (cur as f32 / asset.size as f32) * 0.85 } else { 0.4 };
-                    s.set(Phase::Installing, "Downloading Horizon (Rust Minecraft)", frac);
+                    s.set(Phase::Installing, format!("Downloading Horizon (Rust Minecraft){}", net::amount(cur, asset.size)), frac);
                 })?;
                 s.set(Phase::Installing, "Checking the Horizon download", 0.86);
                 if !net::sha256_of(&zip_path).is_some_and(|h| h.eq_ignore_ascii_case(sha256)) {
@@ -828,7 +851,7 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
                     net::download_all(&missing, &s.cancel, &|add| {
                         let cur = got.fetch_add(add.max(0) as u64, Relaxed) + add.max(0) as u64;
                         let frac = if total > 0 { 0.15 + 0.45 * (cur as f32 / total as f32).min(1.0) } else { 0.35 };
-                        s.set(Phase::Installing, format!("Downloading Minecraft {pinned_mc} for Horizon"), frac);
+                        s.set(Phase::Installing, format!("Downloading Minecraft {pinned_mc} for Horizon{}", net::amount(cur, total)), frac);
                     })?;
                 }
                 let java_home = mojang_java.parent().and_then(|p| p.parent()).unwrap_or(root);
@@ -1104,33 +1127,26 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
     let (mojang_java, java_jobs) = if custom.is_none() || !install_done { java_files(root, component)? } else { Default::default() };
 
     s.note("Checking sounds and textures")?;
-    let index = asset_list(root, &version, mc)?;
+    let mut index = asset_list(root, &version, mc)?;
     let objects = root.join("assets/objects");
 
-    let groups = [("game files", net::missing(game)), ("Java", net::missing(java_jobs)), ("sounds and textures", net::missing(index.jobs))];
-    let total: u64 = groups.iter().flat_map(|g| &g.1).map(|j| j.size).sum();
-    let done = AtomicU64::new(0);
-    let mut before = 0;
-    for (what, jobs) in groups {
+    // Game, libraries, Java and assets don't depend on each other, so they all come at once.
+    let mut all = game;
+    all.extend(java_jobs);
+    all.append(&mut index.jobs);
+    let missing = net::missing(all);
+    let total: u64 = missing.iter().map(|j| j.size).sum();
+    if !missing.is_empty() {
         s.check()?;
-        let size: u64 = jobs.iter().map(|j| j.size).sum();
-        let start = before;
+        let done = AtomicU64::new(0);
         let report = |n: i64| {
             let all = done.fetch_add(n as u64, Relaxed).wrapping_add(n as u64);
-            let mb = |b: u64| b.div_ceil(1 << 20);
-            let text = if size == 0 {
-                format!("Downloading {what}")
-            } else {
-                format!("Downloading {what}, {} of {} MB", (all.saturating_sub(start) >> 20).min(mb(size)), mb(size))
-            };
             // Some libraries don't say their size, so the sum can run over.
+            let text = format!("Downloading Minecraft{}", net::amount(all, total));
             s.set(Phase::Installing, text, files * (all as f32 / total.max(1) as f32).min(1.0));
         };
-        if !jobs.is_empty() {
-            report(0);
-            net::download_all(&jobs, &s.cancel, &report)?;
-        }
-        before += size;
+        report(0);
+        net::download_all(&missing, &s.cancel, &report)?;
     }
 
     if let Some(install) = install.as_ref().filter(|_| !install_done) {
@@ -1237,7 +1253,7 @@ fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &P
 }
 
 /// The visible top-level window belonging to a process.
-fn game_window(pid: u32) -> Option<HWND> {
+pub(crate) fn game_window(pid: u32) -> Option<HWND> {
     struct Search {
         pid: u32,
         found: Option<HWND>,

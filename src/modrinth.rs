@@ -532,7 +532,7 @@ impl Place {
             // Where the old one lies now, before the new one can take its name. What was off stays off.
             let lay: Vec<PathBuf> = old.iter().map(|o| self.path(o)).collect();
             let was_off = !lay.is_empty() && lay.iter().all(|p| p.extension().is_some_and(|e| e == &OFF[1..]));
-            net::download(&f.url, &to, &f.hashes.sha1, &|n| tick(&format!("Getting {}", p.title), n as f32 / f.size.max(1) as f32))?;
+            net::download(&f.url, &to, &f.hashes.sha1, &|n| tick(&format!("Getting {}{}", p.title, overgrove_core::amount(n, f.size)), n as f32 / f.size.max(1) as f32))?;
             for o in lay.iter().filter(|o| **o != to) {
                 let _ = crate::win::recycle(o);
             }

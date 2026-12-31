@@ -188,7 +188,7 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
         match p {
             UIA_InvokePatternId if n.role == Role::Button => Ok(self.to_interface::<IInvokeProvider>().cast()?),
             UIA_TogglePatternId if n.role == Role::Switch => Ok(self.to_interface::<IToggleProvider>().cast()?),
-            UIA_ValuePatternId if n.role == Role::Field => Ok(self.to_interface::<IValueProvider>().cast()?),
+            UIA_ValuePatternId if matches!(n.role, Role::Field | Role::Progress) => Ok(self.to_interface::<IValueProvider>().cast()?),
             UIA_SelectionItemPatternId if n.role == Role::Button && n.on.is_some() => Ok(self.to_interface::<ISelectionItemProvider>().cast()?),
             _ => Err(none()),
         }
@@ -202,6 +202,7 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
                 Role::Button | Role::Switch => UIA_ButtonControlTypeId,
                 Role::Field => UIA_EditControlTypeId,
                 Role::Text => UIA_TextControlTypeId,
+                Role::Progress => UIA_ProgressBarControlTypeId,
             }.0.into(),
             UIA_IsKeyboardFocusablePropertyId => control.into(),
             UIA_HasKeyboardFocusPropertyId => (state(|s| s.focus) == Some(self.0)).into(),
@@ -297,6 +298,6 @@ impl IValueProvider_Impl for Part_Impl {
         Ok(BSTR::from(node(self.0)?.value.as_str()))
     }
     fn IsReadOnly(&self) -> Result<BOOL> {
-        Ok(false.into())
+        Ok((node(self.0)?.role == Role::Progress).into())
     }
 }

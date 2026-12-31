@@ -13,12 +13,15 @@ mod math;
 mod modrinth;
 mod modset;
 mod net;
+mod party;
 mod report;
 mod rest;
+mod saves;
 mod schematic;
 mod setup;
 mod scene;
 mod tex;
+mod trophies;
 mod ui;
 mod update;
 mod win;
@@ -32,7 +35,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Direct3D11::*, Dwm::*, Dxgi::Common::*, Dxgi::*, Gdi::{GetDC, GetDeviceCaps, ReleaseDC, ScreenToClient, VREFRESH}},
-        System::{Com::{COINIT_APARTMENTTHREADED, CoInitializeEx}, LibraryLoader::{GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories}},
+        System::{Com::{COINIT_APARTMENTTHREADED, CoInitializeEx}, LibraryLoader::{GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories}, Shutdown::ShutdownBlockReasonDestroy},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP}, WindowsAndMessaging::*},
     },
     core::*,
@@ -93,6 +96,13 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match m {
             WM_GETOBJECT => return access::answer(h, w, l).unwrap_or_else(|| DefWindowProcW(h, m, w, l)),
             WM_CLOSE | WM_DESTROY => input(|i| i.closed = true),
+            WM_QUERYENDSESSION => {
+                desktop::hold_shutdown(h);
+                return LRESULT(1);
+            }
+            // Windows ends us once this is answered, and the server with us, so its world is saved first.
+            WM_ENDSESSION if w.0 != 0 => overgrove_core::stop_server(std::time::Duration::from_secs(120)),
+            WM_ENDSESSION => drop(ShutdownBlockReasonDestroy(h)),
             WM_SIZE => {
                 if input(|i| {
                     i.resized = true;
@@ -156,6 +166,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let held = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
                 let k = match VIRTUAL_KEY(w.0 as u16) {
                     VK_TAB => Key::Tab(held(VK_SHIFT)),
+                    VK_RETURN if held(VK_CONTROL) => Key::Second,
                     VK_RETURN => Key::Enter,
                     VK_ESCAPE => Key::Escape,
                     VK_LEFT => Key::Left,
@@ -165,6 +176,9 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     VK_BACK => Key::Back,
                     VK_DELETE => Key::Delete,
                     VK_V if held(VK_CONTROL) => Key::Paste,
+                    VK_K if held(VK_CONTROL) => Key::Find,
+                    VK_UP => Key::Up,
+                    VK_DOWN => Key::Down,
                     _ => return DefWindowProcW(h, m, w, l),
                 };
                 input(|i| i.keys.push(k));
@@ -198,6 +212,7 @@ static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn main() {
     let _ = BEGAN.set(Instant::now());
+    let _ = overgrove_core::BACKUP_PICTURE.set(app::backup_picture);
     // Only Windows' own copies of its libraries, never a file that happens to lie next to us in Downloads.
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     let store = overgrove_core::Store::open();
@@ -207,7 +222,7 @@ fn main() {
     }
     if std::env::args().any(|a| a == "--install") {
         // The whole installer without its window, for scripts.
-        let done = setup::install(true, true).and_then(|_| overgrove_core::client_jar(&root, None, &|_| {})).and_then(|jar| tex::extract(&jar, &root.join("textures")));
+        let done = setup::install(true, true).and_then(|_| overgrove_core::client_jar(&root, None, &|_, _| {})).and_then(|jar| tex::extract(&jar, &root.join("textures")));
         std::process::exit(done.is_err() as i32);
     }
     let tried = std::env::var_os("OVERGROVE_SCRIPT").is_some();
@@ -215,6 +230,9 @@ fn main() {
     // After an install or update the window before this one may still be closing.
     let again = std::env::args().any(|a| a == "--again");
     let ask = desktop::Ask::from(std::env::args());
+    if setup::wanted() && setup::newer_installed() && setup::open_newer() {
+        return;
+    }
     if !tried && !setup::wanted() {
         if let (false, Ok(w)) = (again, unsafe { FindWindowW(w!("Overgrove"), None) }) {
             return desktop::hand_over(w, ask);
@@ -284,6 +302,9 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             if input(|i| i.closed) && app.waits_in_tray() {
                 desktop::hide(hwnd);
                 input(|i| i.closed = !desktop::away());
+            }
+            if input(|i| i.closed || i.quit) && !app.may_close(input(|i| i.quit)) {
+                input(|i| (i.closed, i.quit) = (false, false));
             }
             if input(|i| i.closed || i.quit) || app.quit || script.done {
                 if !script.on() {
@@ -364,7 +385,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             // Standing still: nothing is drawn until something happens, or a moment has passed.
             let ahead = GetForegroundWindow() == hwnd || script.on();
             let ahead = ahead && !script.behind;
-            if let Some(for_) = still && ahead == front && app.scene.calm() && !input(|i| i.waiting()) {
+            if let Some(for_) = still && ahead == front && app.scene.calm() && !input(|i| i.waiting()) && !(ahead && app.party_awake()) {
                 let left = for_ - last.elapsed().as_secs_f32();
                 if left > 0.0 {
                     if optimize {
@@ -374,7 +395,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
                     return Ok(false);
                 }
             }
-            if ahead != front || input(|i| i.waiting()) {
+            if ahead != front || input(|i| i.waiting()) || ahead && app.party_awake() {
                 touched = Instant::now();
             }
             front = ahead;
@@ -385,11 +406,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
                 size = (r.right.max(1) as u32, r.bottom.max(1) as u32);
                 gfx.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
             }
-            let night = match app.store.settings.theme_mode.as_str() {
-                "light" => false,
-                "dark" => true,
-                _ => app.scene.day() < 0.5,
-            };
+            let night = app.dark();
             if dark != Some(night) {
                 dark = Some(night);
                 let v = BOOL::from(night);
@@ -461,6 +478,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             access::publish(&ui.nodes, ui.focus, app.said(), scale);
             input(|i| (i.hand, i.beam) = (ui.hand, ui.beam));
             script.step(&mut app, Some((gfx, &back)));
+            app.photo_save(gfx, size, &skin, cape.as_deref());
             if let Some(to) = app.card_to.take() {
                 let ok = card(&app, ui, gfx, &to).is_ok();
                 app.card_done(&to, ok);
@@ -519,6 +537,8 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
         FRAME.set(None);
         desktop::tidy(hwnd);
         access::close(hwnd);
+        // Only still running if something went wrong with the window: its world is saved all the same.
+        overgrove_core::stop_server(std::time::Duration::from_secs(120));
         end
     }
 }
@@ -580,8 +600,10 @@ impl Script {
                 }
             }
             ("press" | "release", _) => self.finger = Some(s == "press"),
+            ("photo", v) => app.photo_script(v),
             ("wheel", v) => input(|i| i.wheel += v.parse().unwrap_or(0.0)),
             ("type", v) => input(|i| i.keys.extend(v.chars().map(Key::Char))),
+            ("enter", _) => input(|i| i.keys.push(Key::Enter)),
             ("rub", v) => input(|i| i.keys.extend((0..v.parse().unwrap_or(1)).map(|_| Key::Back))),
             ("idle", v) => self.idle = v.parse().unwrap_or(0.0),
             ("min" | "back", _) => {

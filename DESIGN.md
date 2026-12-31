@@ -35,6 +35,16 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | `src/app/settings.rs` | Settings, accounts, privacy page, bug report |
 | `src/app/welcome.rs`, `src/setup.rs` | Installer window; copying, shortcuts, Windows' program list, uninstall |
 | `src/access.rs` | Screen readers (UI Automation): every control drawn is published by name |
+| `src/saves.rs`, `src/app/map.rs` | Reading Minecraft's worlds: the map, a piece of a world as the island, a server's world back in the saves |
+| `src/trophies.rs`, `src/app/trophies.rs` | Trophies on the island, read from the worlds' own statistics and advancements |
+| `src/app/timeline.rs` | A world's backups as a timeline, and putting one back |
+| `src/app/progress.rs` | The one progress bar: percent, size, speed, time left, and the taskbar |
+| `src/app/find.rs` | Ctrl+K: one line in its `TABLE` for every page, setting and action |
+| `src/app/copy.rs`, `core/src/copy.rs` | Copying worlds, controls, settings and servers between instances |
+| `src/app/friends.rs`, `core/src/host.rs` | The Friends tab: Mojang's server for an instance, e4mc, invite codes |
+| `core/src/bedrock.rs`, `src/app/bedrock.rs` | Minecraft Bedrock: finding and opening Microsoft Store's game, its worlds, add-on files. One instance for each edition, as the game has one folder. `OVERGROVE_BEDROCK` names a test folder and keeps the real game out |
+| `src/app/photo.rs` | Photo mode: poses, light, and pictures drawn in strips so memory stays low |
+| `src/party.rs` | The New Year look: gold in 0.2.0 to 0.2.2, red from 30 January to 13 February 2027 in any version. Kept apart from `theme_mode`, so the old theme comes back by itself |
 | `src/life.rs` | Animals and weather: the game's own models and textures, drawn by `gfx.rs` |
 | `src/modset.rs`, `src/app/mods.rs` | Earlier setups, what's new, lists, version change, the search for a broken mod, share codes |
 | `src/desktop.rs` | Desktop shortcuts, the taskbar list, the tray icon, handing a second start to the first |
@@ -54,6 +64,13 @@ Arguments: `--install` (no window), `--uninstall [--quiet]`, `--portable`. A fil
 - Imported instances never bring their own Java path or Java arguments: those could start any program.
 - Updates run only when the download matches the SHA-256 that GitHub reports.
 - Horizon starts only while a Microsoft account that owns Minecraft is chosen, checked in `core/src/launch.rs` too: it has no demo and would play the whole game. The sign-in goes to its standard input, never to the command line. Builds for 26.3 can only read a file: Overgrove writes it right before the start and removes it when the window opens or the game ends, whichever is first.
+- Worlds are only read, except by restoring a backup, which first backs up the present world and swaps by renaming.
+- A server's world is its own copy. It never writes to the player's saves, and copying it back always makes a new world.
+- Minecraft's EULA for a server is accepted by the player's own click, for each instance. Overgrove never accepts it.
+- Invite codes carry Modrinth IDs and hashes, names and an address. Everything is checked and shown before anything is installed.
+- An older `Overgrove.exe` never replaces a newer installed one: it opens it instead.
+- The Discord app ID comes from the build (`OVERGROVE_DISCORD_APP`), not from the source. Without it Discord is left alone.
+- Bedrock is the player's own copy from Microsoft. Overgrove opens it, and never reads or copies its licence files.
 - Locks only lock. They never delete a skin, outfit, profile or instance.
 - Horizon, its mods and Adoptium's Java are used only when their SHA-256 matches.
 - While an instance is being played it can't be deleted, repaired or optimized, and Overgrove doesn't update itself.
@@ -74,7 +91,7 @@ An offline profile can be added up to ten times. Whoever has more keeps them.
 With "Performance optimization" on, edges are smoothed with two samples a pixel instead of four, and the island stands still behind another window, slows down after 30 seconds without a touch and stands still after five minutes; on battery sooner. When a page has settled above 20 MB, Overgrove hands memory back to Windows, and leaves a page alone that takes it back at once.
 
 ## The borderless window
-Settings, Appearance, "Borderless window", on by default. The window keeps every style of a normal one; `WM_NCCALCSIZE` only takes the title bar away, and `WM_NCHITTEST` tells Windows which part of the top row is a title bar, a button or an edge. So dragging, snapping, shadows, round corners and the layouts on maximize are Windows' own. Whatever is drawn under the pointer (`Ui::over`) can be clicked, and the rest of the top 64 units moves the window. The buttons have a panel of their own, because islands and rooms of any colour pass behind them.
+Settings, Look, "Borderless window", on by default. The window keeps every style of a normal one; `WM_NCCALCSIZE` only takes the title bar away, and `WM_NCHITTEST` tells Windows which part of the top row is a title bar, a button or an edge. So dragging, snapping, shadows, round corners and the layouts on maximize are Windows' own. Whatever is drawn under the pointer (`Ui::over`) can be clicked, and the rest of the top 64 units moves the window. The buttons have a panel of their own, because islands and rooms of any colour pass behind them.
 
 Windows runs its own loop while a window is moved or resized, so drawing one picture is a function (`frame()`) that a timer also calls from there.
 
