@@ -1020,27 +1020,59 @@ fn megabytes(n: u64) -> String {
     if n >= 1_000_000 { format!("{} MB", n / 1_000_000) } else { format!("{} KB", n / 1000) }
 }
 
-/// Locates the installed Bedrock app. The App Execution Alias is a reparse point that
-/// launches the real app wherever the Store put it, so it works without reading the
-/// access-restricted install folder. Falls back to asking Windows for the package.
+/// Locates the installed Bedrock app. The App Execution Alias in
+/// `%LOCALAPPDATA%\Microsoft\WindowsApps` is a reparse-point stub that merely
+/// opens the Store when the app isn't installed, so it can't be trusted on its
+/// own. We ask Windows which package is actually registered, take the real
+/// executable from its install location, and only fall back to the alias once
+/// the package is confirmed present.
 fn find_bedrock_executable() -> Result<PathBuf, String> {
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        let alias = PathBuf::from(base).join("Microsoft/WindowsApps/Minecraft.exe");
-        if alias.exists() {
-            return Ok(alias);
-        }
-    }
+    // Prefer the real executable from a confirmed package install.
     if let Some(exe) = bedrock_via_powershell() {
         return Ok(exe);
     }
-    Err("Couldn't find an installed Minecraft (Bedrock Edition). Install it from the Microsoft Store or Xbox Game Pass, then try again.".into())
+    // Confirm the package is registered before trusting the alias stub.
+    if bedrock_package_registered() {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            let alias = PathBuf::from(base).join("Microsoft/WindowsApps/Minecraft.exe");
+            if alias.exists() {
+                return Ok(alias);
+            }
+        }
+    }
+    Err("Bedrock didn't install. Turn on Developer Mode (Windows Settings > Privacy & security > For developers) and try again. If it still fails, install Minecraft for Windows from the Microsoft Store once, then try the launcher again.".into())
 }
 
-/// Best-effort: ask Windows where the Store package lives, then look for the game there.
+/// Is a Bedrock package actually registered with Windows? Uses PowerShell so we
+/// don't trust the always-present App Execution Alias stub.
+fn bedrock_package_registered() -> bool {
+    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Measure-Object).Count";
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let count = text.lines().map(str::trim).find(|l| !l.is_empty())
+                .and_then(|l| l.parse::<u64>().ok())
+                .unwrap_or(0);
+            count > 0
+        }
+        _ => false,
+    }
+}
+
+/// Ask Windows where a Bedrock package lives, then find the real game
+/// executable there. PowerShell runs as the user and can read the
+/// access-restricted install folder that plain Rust file listing cannot.
 /// Covers both the Release package (Microsoft.MinecraftUWP) and the Preview one
 /// (Microsoft.MinecraftWindowsBeta).
 fn bedrock_via_powershell() -> Option<PathBuf> {
-    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Select-Object -First 1 -ExpandProperty InstallLocation)";
+    // Get-ChildItem traverses the package folder (which Rust can't list) and
+    // returns the first known game executable. The App Execution Alias is not
+    // used here: it only works for Store-installed apps and just opens the
+    // Store for a sideloaded package, so launching the real exe is required.
+    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta | Select-Object -First 1 -ExpandProperty InstallLocation) | ForEach-Object { $p = $_; if ($p) { $found = Get-ChildItem -Path $p -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'Minecraft.exe','GameLauncher.exe' } | Select-Object -First 1; if ($found) { $found.FullName } } }";
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
@@ -1049,35 +1081,19 @@ fn bedrock_via_powershell() -> Option<PathBuf> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let loc = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    if loc.is_empty() {
+    let line = text.lines().map(str::trim).rev().find(|l| !l.is_empty())?;
+    if line.is_empty() {
         return None;
     }
-    find_exe_in(&PathBuf::from(loc), "Minecraft.exe", 4)
+    let path = PathBuf::from(line);
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
 }
 
-/// Looks for `name` under `dir`, up to `depth` folders down. Best-effort: the Store
-/// install folder is access-restricted, so this may find nothing.
-fn find_exe_in(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
-    let mut stack = vec![(dir.to_path_buf(), 0)];
-    while let Some((d, level)) = stack.pop() {
-        if level > depth {
-            continue;
-        }
-        if let Ok(entries) = fs::read_dir(&d) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() && p.file_name().is_some_and(|n| n == name) {
-                    return Some(p);
-                }
-                if p.is_dir() {
-                    stack.push((p, level + 1));
-                }
-            }
-        }
-    }
-    None
-}
+
 
 /// Downloads whatever is missing and builds the command line.
 fn prepare(s: &Shared, root: &Path, instance: &Instance, memory_mb: u32, who: &Player, join: Option<&str>) -> Result<Ready, String> {
