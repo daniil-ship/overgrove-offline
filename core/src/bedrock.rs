@@ -1023,6 +1023,7 @@ mod tests {
         assert_eq!(find(&v, "1.19").unwrap().version, "1.19.83.1");
         assert!(find(&v, "9.9").is_none());
         assert_eq!(find(&v, "1.21.114.1").unwrap().file_name(), "Minecraft-UWP-1.21.114.1-x64.appx");
+    }
 
     const A: &str = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
     const B: &str = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
