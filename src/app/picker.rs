@@ -44,6 +44,16 @@ impl Picker {
     pub fn held(&self) -> bool {
         self.held > 0
     }
+    /// True when the picker's current colour matches the accent string the
+    /// settings hold. Named presets and custom "#RRGGBB" codes both compare
+    /// against the rendered colour, so the picker can tell if it's in sync.
+    pub fn matches(&self, accent: &str) -> bool {
+        let own = format!("#{}", self.code());
+        if own.eq_ignore_ascii_case(accent) {
+            return true;
+        }
+        crate::ui::accent_colour(accent).is_some_and(|c| c == self.rgb())
+    }
     /// Draws the square, with the bar and the box in the 104 below it. True when the colour changed.
     pub fn show(&mut self, u: &mut Ui, sq: Rect) -> bool {
         let was = self.rgb();

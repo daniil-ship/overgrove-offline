@@ -227,7 +227,15 @@ impl App {
             ax += bw + 6.0;
         }
         y += 80.0;
-        if self.store.settings.accent.starts_with('#') {
+        // The picker is always shown so a custom colour can be chosen straight
+        // away, without first picking the "Custom" preset. If a named preset is
+        // active, sync the picker to that colour so it shows what's chosen.
+        if !self.accent.matches(&self.store.settings.accent) {
+            if let Some(c) = crate::ui::accent_colour(&self.store.settings.accent) {
+                self.accent.set(c);
+            }
+        }
+        {
             let was = self.accent.held();
             let changed = self.accent.show(u, r(x, y, iw, 120.0));
             if changed {

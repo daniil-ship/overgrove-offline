@@ -69,6 +69,23 @@ pub fn colour(code: &str) -> Option<[u8; 3]> {
     }
     u32::from_str_radix(c, 16).ok().map(|n| [(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
+
+/// The colour of an accent setting, whether it's a named preset or a
+/// "#RRGGBB" code. Presets match theme_for's swatches so the picker and the
+/// theme always agree.
+pub fn accent_colour(accent: &str) -> Option<[u8; 3]> {
+    let named: [(&str, [u8; 3]); 5] = [
+        ("forest", [0x1E, 0x7A, 0x3E]),
+        ("ocean", [0x1D, 0x6F, 0xD8]),
+        ("cherry", [0xC9, 0x3B, 0x76]),
+        ("amber", [0xC4, 0x7A, 0x14]),
+        ("violet", [0x6D, 0x45, 0xC7]),
+    ];
+    if let Some((_, c)) = named.iter().find(|(n, _)| *n == accent) {
+        return Some(*c);
+    }
+    colour(accent)
+}
 fn mix(a: Rgba, b: Rgba, k: f32) -> Rgba {
     [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * k)
 }
