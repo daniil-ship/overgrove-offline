@@ -21,6 +21,23 @@ pub enum Loader {
     Horizon,
 }
 
+/// Which edition of Minecraft an instance plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Hash, Default)]
+pub enum Platform {
+    #[default]
+    Java,
+    Bedrock,
+}
+
+impl Platform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::Java => "Java",
+            Platform::Bedrock => "Bedrock",
+        }
+    }
+}
+
 impl Loader {
     pub const ALL: [Loader; 6] = [Loader::Vanilla, Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge, Loader::Horizon];
 
@@ -97,6 +114,9 @@ pub struct Instance {
     /// None = use Settings.
     #[serde(default)]
     pub memory_mb: Option<u32>,
+    /// Java Edition or Bedrock Edition. Defaults to Java for instances made before this existed.
+    #[serde(default)]
+    pub platform: Platform,
     /// A javaw.exe / java.exe or its folder; None = Mojang's.
     #[serde(default)]
     pub java: Option<String>,
@@ -290,6 +310,7 @@ impl Store {
             sessions: Vec::new(),
             days: Default::default(),
             memory_mb: None,
+            platform: Platform::Java,
             java: None,
             jvm_args: String::new(),
             window: None,

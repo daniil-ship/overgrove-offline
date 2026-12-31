@@ -5,6 +5,8 @@ use super::*;
 pub struct New {
     pub(super) kind: usize,
     pub(super) find: Field,
+    /// Java Edition or Bedrock Edition. Java shows loaders and versions; Bedrock launches the Store app.
+    pub(super) platform: Platform,
     /// Which loader versions belong to what is chosen, and which of them.
     of: Option<(String, Loader)>,
     loaders: HashMap<(String, Loader), Result<Vec<LoaderVersion>, String>>,
@@ -143,8 +145,50 @@ impl App {
         if u.button("bring in", r(x + iw - bw, y + 4.0, bw, 44.0), Kind::Quiet, Some("import"), "Bring one in", "", true) {
             self.open(Sheet::Import);
         }
+        // Which edition. Two large cards side by side — the first thing set, so it's unmissable.
+        let mut y = y + 60.0;
+        {
+            let half = (iw - 12.0) / 2.0;
+            let cards = [
+                ("java", "Java Edition", "Mods, loaders, every version"),
+                ("bedrock", "Bedrock Edition", "The Store app, ready to launch"),
+            ];
+            for (i, (key, title, sub)) in cards.iter().enumerate() {
+                let cx = x + i as f32 * (half + 12.0);
+                let on = match self.platform {
+                    Platform::Java => i == 0,
+                    Platform::Bedrock => i == 1,
+                };
+                let k = id(key) ^ 53;
+                let (hover, _, chosen) = u.hit(k, r(cx, y, half, 62.0));
+                if on || hover {
+                    u.fill(r(cx, y, half, 62.0), 13.0, if on { t.ink } else { t.sunk });
+                }
+                u.state(k, on);
+                u.text(title, cx + 16.0, y + 10.0, half - 28.0, 17.0, on, if on { t.panel } else { t.ink });
+                u.text(sub, cx + 16.0, y + 31.0, half - 28.0, 13.0, false, t.soft);
+                if on {
+                    u.icon("check", cx + half - 30.0, y + 22.0, 18.0, t.leaf_ink);
+                }
+                u.focus_ring(k, r(cx, y, half, 62.0).grow(-3.0), 12.0);
+                if chosen {
+                    self.platform = if i == 0 { Platform::Java } else { Platform::Bedrock };
+                }
+            }
+        }
+        y += 62.0 + 18.0;
+
+        if self.platform == Platform::Bedrock {
+            y += u.block("Bedrock Edition is the native Minecraft from the Microsoft Store or Xbox Game Pass. Overgrove finds the app already installed on this PC and launches it — there is nothing to download. If it isn't installed, install it from the Store or Game Pass first.", x, y, iw, 14.0, false, t.soft) + 16.0;
+            let label = if self.name.text.trim().is_empty() { "Create Bedrock".into() } else { format!("Create {}", self.name.text.trim()) };
+            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, true) {
+                self.create();
+            }
+            return;
+        }
+
         let mut bx = x - 2.0;
-        let mut by = y + 58.0;
+        let mut by = y;
         for l in Loader::ALL {
             let n = if l == Loader::Vanilla { "No mods" } else { l.label() };
             let bw = u.measure(n, 15.0, true) + 24.0;
@@ -200,6 +244,27 @@ impl App {
         }
     }
     pub(super) fn create(&mut self) {
+        // Bedrock needs no Minecraft version or loader: it launches the installed Store app.
+        if self.platform == Platform::Bedrock {
+            let typed = self.name.text.trim().to_string();
+            let name = if !typed.is_empty() { typed } else { "Bedrock".into() };
+            match self.store.create(&name, "bedrock", Loader::Vanilla) {
+                Ok(mut i) => {
+                    i.platform = Platform::Bedrock;
+                    i.biome = self.free_biome();
+                    if let Err(e) = self.store.save_instance(&i) {
+                        self.say(e);
+                    }
+                    if let Some(o) = self.store.instances.iter_mut().find(|o| o.id == i.id) {
+                        *o = i.clone();
+                    }
+                    self.sheet = None;
+                    self.select(&i.id);
+                }
+                Err(e) => self.say(e),
+            }
+            return;
+        }
         let mc = if self.loader == Loader::Horizon {
             self.fresh.horizon.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.get(self.fresh.horizon_at)).cloned()
         } else {
