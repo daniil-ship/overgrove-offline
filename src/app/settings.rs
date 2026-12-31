@@ -373,7 +373,7 @@ impl App {
         if u.button("add ely", r(x + iw - 84.0, y, 84.0, 96.0), Kind::Primary, Some("plus"), "Sign in", "", ready_ely) {
             let name = self.ely_user.text.trim().to_string();
             let pass = self.ely_pass.text.clone();
-            match core::ely_signin(&self.store.root, &name, &pass) {
+            match overgrove_core::ely_signin(&self.store.root, &name, &pass) {
                 Ok(_) => { self.ely_user.set(""); self.ely_pass.set(""); self.say("Signed in with Ely.by."); }
                 Err(e) => self.say(e),
             }
