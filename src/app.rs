@@ -233,7 +233,11 @@ fn thousands(n: u32) -> String {
     s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
 }
 fn describe(i: &Instance) -> String {
-    format!("{} {}", i.loader.label(), i.version)
+    if i.platform == Platform::Bedrock {
+        if i.version.is_empty() || i.version == "bedrock" { "Bedrock Edition".into() } else { format!("Bedrock {}", i.version) }
+    } else {
+        format!("{} {}", i.loader.label(), i.version)
+    }
 }
 fn lower(s: &str) -> String {
     let mut c = s.chars();

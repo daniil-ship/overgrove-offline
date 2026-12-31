@@ -150,6 +150,13 @@ impl Launch {
                     let _ = auto_backup_latest_world(&s, &root, &instance.id);
                 }
                 // Renewing a sign-in may take a moment, so it happens here and not in the window.
+                if instance.platform == crate::store::Platform::Bedrock {
+                    // Bedrock is a native Store/Game-Pass app: no Java, no session, just launch it.
+                    let ready = prepare_bedrock(&s, &root, &instance)?;
+                    let who = Player::Offline { name: instance.name.clone(), uuid: String::new(), proof: Proof(()) };
+                    play(&s, ready, &who)?;
+                    return Ok(());
+                }
                 let who = who()?;
                 let ready = if instance.loader == crate::store::Loader::Horizon {
                     prepare_horizon(&s, &root, &instance, &who, join.as_deref())?
@@ -923,6 +930,140 @@ fn prepare_horizon(s: &Shared, root: &Path, instance: &Instance, who: &Player, j
         game_dir,
         log: store::log_path(root, &instance.id),
     })
+}
+
+/// Bedrock is a native Microsoft Store / Xbox Game Pass app. The UWP package for
+/// the instance's version is downloaded straight from Microsoft's Windows Update
+/// delivery service (no Store, no account), installed, and launched. No Java, no
+/// assets, no session to hand over.
+fn prepare_bedrock(s: &Shared, root: &Path, instance: &Instance) -> Result<Ready, String> {
+    s.check()?;
+    let game_dir = root.join("instances").join(&instance.id);
+    fs::create_dir_all(&game_dir).map_err(|e| format!("Couldn't make the Bedrock folder: {e}"))?;
+    // Resolve the version the instance asks for; the placeholder "bedrock" takes the latest.
+    let all = crate::bedrock::versions();
+    let want = if instance.version.is_empty() || instance.version == "bedrock" { "latest" } else { instance.version.as_str() };
+    let Some(v) = crate::bedrock::find(&all, want) else {
+        return Err(format!("\"{}\" isn't a Bedrock version Overgrove can download. Pick one from the list.", instance.version));
+    };
+    // The package, checked against its SHA-1, carried on from a .part if one exists.
+    if !crate::bedrock::is_downloaded(v, &game_dir) {
+        s.set(Phase::Installing, format!("Downloading Bedrock {v}"), 0.05);
+        let total = v.size;
+        let got = std::sync::atomic::AtomicU64::new(0);
+        crate::bedrock::download(v, &game_dir, &s.cancel, &|n| {
+            let done = got.fetch_add(n as u64, Relaxed) + n as u64;
+            let pct = (done as f32 / total as f32).min(1.0);
+            s.set(Phase::Installing, format!("Downloading Bedrock {v}, {} of {} MB", megabytes(done), megabytes(total)), 0.05 + 0.55 * pct);
+        })?;
+    }
+    let appx = game_dir.join(v.file_name());
+    // Install the package if this version isn't the one already registered. A marker
+    // file in the instance folder records which version is installed, so switching
+    // versions reinstalls and staying on one skips the (slow) install.
+    let marker = game_dir.join("bedrock-installed.txt");
+    let installed = std::fs::read_to_string(&marker).ok().map_or(false, |t| t.trim() == v.version);
+    if !installed {
+        s.set(Phase::Installing, "Installing Bedrock", 0.65);
+        install_appx(&appx)?;
+        let _ = std::fs::write(&marker, &v.version);
+    }
+    s.set(Phase::Installing, "Starting Bedrock", 0.8);
+    let exe = find_bedrock_executable()?;
+    Ok(Ready {
+        // Reused as "the executable to run"; Bedrock needs no arguments.
+        java: exe,
+        args: Vec::new(),
+        env: Vec::new(),
+        stdin: None,
+        session_file: None,
+        game_dir,
+        log: store::log_path(root, &instance.id),
+    })
+}
+
+/// Installs a downloaded .appx with Windows' own package manager. Needs Developer
+/// Mode on a fresh PC; the dependencies (VCLibs, UI.Xaml) come from Windows. Any
+/// copy already installed is removed first, so a different version can take its place.
+fn install_appx(appx: &Path) -> Result<(), String> {
+    let p = appx.display().to_string().replace('\'', "''");
+    let script = format!(
+        "try {{ Get-AppxPackage -Name Microsoft.MinecraftUWP, Microsoft.MinecraftWindowsBeta -ErrorAction SilentlyContinue | Remove-AppxPackage -ForceApplicationShutdown -ErrorAction SilentlyContinue }} catch {{ }}\r\ntry {{ Add-AppxPackage -Path '{p}' -ForceApplicationShutdown }} catch {{ $_.Exception.Message }}"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("Couldn't run the installer: {e}"))?;
+    if !out.status.success() {
+        return Err("Couldn't install the Bedrock package. Turn on Developer Mode in Windows Settings (Privacy & security > For developers), then try again.".into());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    if let Some(msg) = err.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return Err(format!("Couldn't install the Bedrock package: {msg}. Turn on Developer Mode and try again."));
+    }
+    Ok(())
+}
+
+/// Bedrock bytes as megabytes, for the progress lines.
+fn megabytes(n: u64) -> String {
+    if n >= 1_000_000 { format!("{} MB", n / 1_000_000) } else { format!("{} KB", n / 1000) }
+}
+
+/// Locates the installed Bedrock app. The App Execution Alias is a reparse point that
+/// launches the real app wherever the Store put it, so it works without reading the
+/// access-restricted install folder. Falls back to asking Windows for the package.
+fn find_bedrock_executable() -> Result<PathBuf, String> {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        let alias = PathBuf::from(base).join("Microsoft/WindowsApps/Minecraft.exe");
+        if alias.exists() {
+            return Ok(alias);
+        }
+    }
+    if let Some(exe) = bedrock_via_powershell() {
+        return Ok(exe);
+    }
+    Err("Couldn't find an installed Minecraft (Bedrock Edition). Install it from the Microsoft Store or Xbox Game Pass, then try again.".into())
+}
+
+/// Best-effort: ask Windows where the Store package lives, then look for the game there.
+fn bedrock_via_powershell() -> Option<PathBuf> {
+    let script = "(Get-AppxPackage -Name Microsoft.MinecraftUWP | Select-Object -First 1 -ExpandProperty InstallLocation)";
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let loc = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if loc.is_empty() {
+        return None;
+    }
+    find_exe_in(&PathBuf::from(loc), "Minecraft.exe", 4)
+}
+
+/// Looks for `name` under `dir`, up to `depth` folders down. Best-effort: the Store
+/// install folder is access-restricted, so this may find nothing.
+fn find_exe_in(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    let mut stack = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, level)) = stack.pop() {
+        if level > depth {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(&d) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() && p.file_name().is_some_and(|n| n == name) {
+                    return Some(p);
+                }
+                if p.is_dir() {
+                    stack.push((p, level + 1));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Downloads whatever is missing and builds the command line.
