@@ -7,6 +7,8 @@ pub struct New {
     pub(super) find: Field,
     /// Java Edition or Bedrock Edition. Java shows loaders and versions; Bedrock launches the Store app.
     pub(super) platform: Platform,
+    /// Which Bedrock version is chosen, by index into bedrock_versions().
+    pub(super) bedrock_at: usize,
     /// Which loader versions belong to what is chosen, and which of them.
     of: Option<(String, Loader)>,
     loaders: HashMap<(String, Loader), Result<Vec<LoaderVersion>, String>>,
@@ -179,9 +181,45 @@ impl App {
         y += 62.0 + 18.0;
 
         if self.fresh.platform == Platform::Bedrock {
-            y += u.block("Bedrock Edition is the native Minecraft from the Microsoft Store or Xbox Game Pass. Overgrove finds the app already installed on this PC and launches it — there is nothing to download. If it isn't installed, install it from the Store or Game Pass first.", x, y, iw, 14.0, false, t.soft) + 16.0;
-            let label = if self.name.text.trim().is_empty() { "Create Bedrock".into() } else { format!("Create {}", self.name.text.trim()) };
-            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, "", true) {
+            y += u.block("Bedrock Edition is the native Minecraft. Overgrove downloads the UWP package for the version you pick straight from Microsoft's own servers — no Microsoft Store, no account — then installs and launches it. The newest GDK builds (1.21.120+) need an owned Xbox account, so they aren't offered here.", x, y, iw, 14.0, false, t.soft) + 16.0;
+            let all = overgrove_core::bedrock_versions();
+            let view = r(x - 6.0, y + 4.0, iw + 12.0, foot - 40.0 - y);
+            if all.is_empty() {
+                u.text("No Bedrock versions are bundled.", x, view.y, iw, 15.0, false, t.soft);
+            } else {
+                let off = u.scroll("bedrock", view, all.len() as f32 * 42.0);
+                u.clip_to(Some(view));
+                for (n, v) in all.iter().enumerate().skip((off / 42.0).max(0.0) as usize).take((view.h / 42.0) as usize + 2) {
+                    let b = r(view.x, view.y + n as f32 * 42.0 - off, view.w - 10.0, 42.0);
+                    let k = id(&v.version) ^ 61;
+                    let (hover, _, chosen) = u.hit(k, b);
+                    let on = self.fresh.bedrock_at == n;
+                    if on || hover {
+                        u.fill(b, 13.0, t.sunk);
+                    }
+                    u.text(&v.version, b.x + 14.0, b.y + 12.0, b.w - 150.0, 15.0, on, t.ink);
+                    let kind = v.kind();
+                    let kw = u.measure(kind, 13.0, false);
+                    u.text(kind, b.x + b.w - 44.0 - kw, b.y + 13.0, 120.0, 13.0, false, t.soft);
+                    if on {
+                        u.icon("check", b.x + b.w - 34.0, b.y + 12.0, 18.0, t.leaf_ink);
+                    }
+                    u.state(k, on);
+                    u.focus_ring(k, b.grow(-3.0), 10.0);
+                    if chosen {
+                        self.fresh.bedrock_at = n;
+                    }
+                }
+                u.clip_to(None);
+            }
+            let ready = !all.is_empty();
+            let v = all.get(self.fresh.bedrock_at);
+            let label = match (self.name.text.trim().is_empty(), v) {
+                (true, Some(v)) => format!("Create Bedrock {v}"),
+                (false, _) => format!("Create {}", self.name.text.trim()),
+                (true, None) => "Create Bedrock".into(),
+            };
+            if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, "", ready) {
                 self.create();
             }
             return;
@@ -244,11 +282,13 @@ impl App {
         }
     }
     pub(super) fn create(&mut self) {
-        // Bedrock needs no Minecraft version or loader: it launches the installed Store app.
+        // Bedrock downloads its own UWP package for the chosen version; no loader.
         if self.fresh.platform == Platform::Bedrock {
+            let all = overgrove_core::bedrock_versions();
+            let Some(v) = all.get(self.fresh.bedrock_at).cloned() else { return };
             let typed = self.name.text.trim().to_string();
-            let name = if !typed.is_empty() { typed } else { "Bedrock".into() };
-            match self.store.create(&name, "bedrock", Loader::Vanilla) {
+            let name = if !typed.is_empty() { typed } else { format!("Bedrock {}", v.version) };
+            match self.store.create(&name, &v.version, Loader::Vanilla) {
                 Ok(mut i) => {
                     i.platform = Platform::Bedrock;
                     i.biome = self.free_biome();

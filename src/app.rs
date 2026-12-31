@@ -234,7 +234,7 @@ fn thousands(n: u32) -> String {
 }
 fn describe(i: &Instance) -> String {
     if i.platform == Platform::Bedrock {
-        "Bedrock Edition".into()
+        if i.version.is_empty() || i.version == "bedrock" { "Bedrock Edition".into() } else { format!("Bedrock {}", i.version) }
     } else {
         format!("{} {}", i.loader.label(), i.version)
     }

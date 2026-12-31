@@ -240,6 +240,23 @@ pub(crate) fn api(method: &str, url: &str, bearer: Option<&str>, body: Option<(&
     let bearer = bearer.map(|token| format!("Bearer {token}"));
     api_as(method, url, bearer.as_deref().map(|b| ("Authorization", b)), body)
 }
+/// POST a body and read the raw text answer. For services that answer XML, not
+/// JSON (Microsoft's Windows Update delivery service).
+pub(crate) fn post_text(url: &str, body: &str, content_type: &str) -> Result<String, String> {
+    let fail = |e: ureq::Error| match e {
+        ureq::Error::StatusCode(c) => format!("The server answered {c}."),
+        e => format!("Couldn't reach the server. Check your internet connection and try again. ({e})"),
+    };
+    let request = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url)
+        .header("Content-Type", content_type)
+        .body(body.as_bytes().to_vec())
+        .map_err(|_| "Couldn't build the request.".to_string())?;
+    let request = AGENT.configure_request(request).http_status_as_error(false).build();
+    let mut response = AGENT.run(request).map_err(fail)?;
+    response.body_mut().read_to_string().map_err(fail)
+}
 /// With one header that says who is asking. It never follows the server elsewhere.
 pub(crate) fn api_as(method: &str, url: &str, who: Option<(&str, &str)>, body: Option<(&str, &[u8])>) -> Result<(u16, serde_json::Value), String> {
     let offline = |e: ureq::Error| format!("Couldn't reach the server. Check your internet connection and try again. ({e})");
