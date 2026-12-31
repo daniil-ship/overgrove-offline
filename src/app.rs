@@ -751,11 +751,11 @@ impl App {
         if self.ely_skin.is_none() {
             if let Some(a) = self.accounts.current().filter(|a| a.kind == AccountKind::Ely) {
                 let name = a.name.clone();
-                let root = self.store.root.clone();
-                self.later(move || ely_skin(&name), |a, r| match r {
+                let skin_name = name.clone();
+                self.later(move || ely_skin(&name), move |a, r| match r {
                     Ok(png) => {
                         let dir = a.store.root.join("skins");
-                        let to = dir.join(format!("ely-{name}.png"));
+                        let to = dir.join(format!("ely-{skin_name}.png"));
                         if std::fs::write(&to, &png).is_ok() && a.add_skin(&to) {
                             a.ely_skin = Some(to.to_string_lossy().into_owned());
                         }
