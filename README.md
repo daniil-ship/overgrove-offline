@@ -2,7 +2,7 @@
 
 # Overgrove offline
 
-Overgrove offline is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and rests at under 25 MB of memory. Has offline support
+Overgrove offline is an open-source Minecraft launcher under 8 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, and rests at under 25 MB of memory. Has offline support and experimental bedrock support.
 
 The islands have animals and weather, and you can rebuild them block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
@@ -18,6 +18,7 @@ The islands have animals and weather, and you can rebuild them block by block. D
 
 - **Instances** for releases, snapshots, pre-releases, experiments, betas and alphas, with Fabric, Quilt, Forge and NeoForge. Java is fetched for you.
 - **Horizon**, the open-source Rust remake of the game, with its own mod library and a choice of versions. It needs an account that owns Minecraft: it has no demo.
+- **Minecraft: Bedrock** has an experemental support of mc bedrock.
 - **Modrinth inside:** mods, resource packs, shaders, data packs and modpacks, with every filter, held to the version and loader of the instance.
 - **Optimize** adds well-known performance mods and a sensible amount of memory, and can undo it.
 - **Skins:** a wardrobe, one-click outfits, a skin editor that paints on the player, and skins by player name.
