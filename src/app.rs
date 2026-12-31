@@ -180,6 +180,8 @@ pub struct App {
     /// The skin on the player in the scene, and the one asked for: between them the curtain falls.
     shown: Option<(String, bool)>,
     wanted: (String, bool),
+    /// The Ely.by account's own skin, fetched by name and ready to wear.
+    ely_skin: Option<String>,
     welcome: Option<welcome::Welcome>,
     fetching: bool,
     fetched: f32,
@@ -272,7 +274,7 @@ impl App {
             scene: Scene::new(if biome.is_empty() { "forest" } else { &biome }, store.settings.motion),
             textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, trying_cape: None, launch: None, playing: String::new(), playing_id: String::new(), playing_as: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
-            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, capes_local: vec![], part: Default::default(), offline: Field::default(), ely_user: Field::default(), ely_pass: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), fetching: false, fetched: 0.0, discord: None, told: false,
+            manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, capes_local: vec![], part: Default::default(), offline: Field::default(), ely_user: Field::default(), ely_pass: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), ely_skin: None, fetching: false, fetched: 0.0, discord: None, told: false,
             default_jvm, accent, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, custom_islands: HashMap::new(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
             store,
         };
@@ -377,6 +379,13 @@ impl App {
     }
     fn worn(&self) -> String {
         let s = &self.store.settings;
+        // An Ely.by account wears the skin Ely.by holds for its name, unless a
+        // custom skin was chosen on purpose.
+        if self.accounts.current().is_some_and(|a| a.kind == AccountKind::Ely) && s.skin.is_empty() {
+            if let Some(k) = &self.ely_skin {
+                return k.clone();
+            }
+        }
         looks::allowed(&s.skin, &s.offline_skin, self.accounts.full())
     }
     /// The chosen account, as it is named everywhere.
@@ -735,6 +744,24 @@ impl App {
                 self.capes = Some(Err(String::new()));
                 let root = self.store.root.clone();
                 self.later(move || capes(&root, &account), |a, r| a.capes = Some(r));
+            }
+        }
+        // An Ely.by account wears the skin Ely.by holds for its name: fetch it once
+        // and add it to the skin list, so it shows here and can be worn.
+        if self.ely_skin.is_none() {
+            if let Some(a) = self.accounts.current().filter(|a| a.kind == AccountKind::Ely) {
+                let name = a.name.clone();
+                let root = self.store.root.clone();
+                self.later(move || ely_skin(&name), |a, r| match r {
+                    Ok(png) => {
+                        let dir = a.store.root.join("skins");
+                        let to = dir.join(format!("ely-{name}.png"));
+                        if std::fs::write(&to, &png).is_ok() && a.add_skin(&to) {
+                            a.ely_skin = Some(to.to_string_lossy().into_owned());
+                        }
+                    }
+                    Err(e) => a.say(e),
+                });
             }
         }
         if self.store.settings.updates && self.welcome.is_none() && self.launch.is_none() && self.newer.is_none() && self.last_update_check.elapsed().as_secs() >= 900 {

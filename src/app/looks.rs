@@ -270,6 +270,16 @@ impl App {
                 if u.button("new skin", b, Kind::Primary, Some("plus"), "New", "", self.textures) {
                     self.menu = Some(Menu { key: k, from: r(b.x + bw - 230.0, b.y, 230.0, b.h), items, at: usize::MAX, fresh: true, locked: if self.accounts.full() { usize::MAX } else { 1 } });
                 }
+                // An Ely.by account's skin is changed on Ely.by itself: there is no
+                // public upload API, so this opens the page and refreshes afterwards.
+                if self.accounts.current().is_some_and(|a| a.kind == AccountKind::Ely) {
+                    let eb = r(p.x + p.w - 20.0 - bw, p.y + 70.0, bw, 44.0);
+                    if u.button("ely skin", eb, Kind::Quiet, Some("sync"), "Change skin", "", self.textures) {
+                        win::browse("https://ely.by/skins");
+                        self.ely_skin = None;
+                        self.say("Opening Ely.by to change your skin. Your skin refreshes when you return.");
+                    }
+                }
                 match self.picked.take_if(|p| p.0 == k).map(|p| p.1) {
                     Some(0) => {
                         self.edit(None);

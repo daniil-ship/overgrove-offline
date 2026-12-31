@@ -30,6 +30,6 @@ pub use ping::{Ping, ping};
 pub use realms::{Realm, realms};
 pub use recap::{day_of, month_day, recap};
 pub use repair::{Repair, repair};
-pub use skins::{Cape, capes, set_cape, set_skin};
+pub use skins::{Cape, capes, ely_skin, set_cape, set_skin};
 pub use store::{Instance, Loader, ModList, Server, SessionRecord, Settings, Store, VisualProfile};
 pub use transfer::{Export, Found, Progress, duplicate, export, find_profiles, import_file, import_found};
