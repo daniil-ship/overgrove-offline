@@ -231,7 +231,7 @@ fn ely_session(root: &Path, id: &str) -> Result<Record, String> {
     let form = [("accessToken", r.refresh.as_str()), ("clientToken", ELY_CLIENT), ("requestUser", "true")];
     let (status, body) = post_form(&format!("{ELY}/auth/refresh"), &form)?;
     if status != 200 {
-        return Err("Your Ely.by sign-in has expired. Sign in again.");
+        return Err("Your Ely.by sign-in has expired. Sign in again.".into());
     }
     let access = body["accessToken"].as_str().ok_or("Ely.by gave no new access token.")?;
     let mut r = r;
@@ -295,7 +295,7 @@ pub(crate) fn token(root: &Path, id: &str) -> Result<String, String> {
 }
 
 /// Signs in to Ely.by with a username and password, and stores the token.
-pub(crate) fn ely_signin(root: &Path, username: &str, password: &str) -> Result<Account, String> {
+pub fn ely_signin(root: &Path, username: &str, password: &str) -> Result<Account, String> {
     let form = [("username", username), ("password", password), ("clientToken", ELY_CLIENT), ("requestUser", "true")];
     let (status, body) = post_form(&format!("{ELY}/auth/authenticate"), &form)?;
     if status != 200 {
