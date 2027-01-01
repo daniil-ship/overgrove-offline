@@ -232,6 +232,8 @@ pub struct Ui {
     order: Vec<u64>,
     pub hand: bool,
     pub beam: bool,
+    /// A cursor blinks in a text field.
+    pub typing: bool,
     pub over: bool, // the pointer is on something of ours, not on the scene
     tip: Option<(Rect, String)>,
     pub clip: Option<Rect>,
@@ -307,7 +309,7 @@ impl Ui {
             Ok(Ui {
                 fonts: fonts(&dw)?, factory: factory.cast()?, ctx, dw, brush, layouts: HashMap::new(), icons: HashMap::new(), bitmaps: HashMap::new(), ease: HashMap::new(), photos: HashMap::new(), frame: 0, nodes: vec![], asked: vec![], typed: vec![],
                 mark: None, listed: None, theme: DAY, alpha: 1.0, live: true, size: [1280.0, 800.0], dt: 0.0, motion: true, mouse: [-1.0; 2], down: false, click: None, press: None, rpress: None, rdown: false, rclick: None, began: [-1.0; 2], rbegan: [-1.0; 2], wheel: 0.0, keys: vec![], focus: None, keyboard: false,
-                order: vec![], hand: false, beam: false, over: false, tip: None, clip: None, time: 0.0, moving: false,
+                order: vec![], hand: false, beam: false, typing: false, over: false, tip: None, clip: None, time: 0.0, moving: false,
             })
         }
     }
@@ -330,12 +332,15 @@ impl Ui {
         self.listed = None;
         self.mark = self.mark.take().filter(|m| m.left > 0.0);
         self.frame += 1;
-        self.moving = false;
+        (self.moving, self.typing) = (false, false);
         (self.hand, self.beam, self.over, self.tip, self.alpha, self.live) = (false, false, false, None, 1.0, true);
         if self.press.is_some() {
             self.keyboard = false;
         }
         Ok(())
+    }
+    pub fn clear(&self, c: Rgba) {
+        unsafe { self.ctx.Clear(Some(&D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a: 1.0 })) }
     }
     pub fn end(&mut self) -> Result<()> {
         if let Some((at, words)) = self.tip.take() {
@@ -796,6 +801,7 @@ impl Ui {
             unsafe { self.ctx.PopAxisAlignedClip() };
             self.clip = outer;
         }
+        self.typing |= on;
         if on && self.time % 1.06 < 0.6 {
             self.fill(r(x + at - slide, a.y + a.h / 2.0 - 10.0, 1.6, 20.0), 0.0, t.ink);
         }

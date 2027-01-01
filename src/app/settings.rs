@@ -247,7 +247,7 @@ impl App {
                     "weather" => &mut s.weather,
                     "animals" => &mut s.animals,
                     "trophies" => &mut s.trophies,
-                    "optimize" => &mut s.optimize,
+                    "performance" => &mut s.performance,
                     "gpu accel" => &mut s.gpu_acceleration,
                     "updates on" => &mut s.updates,
                     _ => unreachable!("{key} has no setting"),
@@ -302,7 +302,7 @@ impl App {
         let mut y = v.y - off;
         let s = self.store.settings.clone();
         y = self.switches(u, v, y, &[
-            ("optimize", "Performance optimization", if s.optimize { "Less memory, and rests when unused or on battery" } else { "Always at full speed, with more memory" }, s.optimize),
+            ("performance", "Performance mode", if s.performance { "No island. Overgrove uses next to nothing while you leave it alone" } else { "Turn on to hide the island and use less of this PC" }, s.performance),
             ("gpu accel", "Use the graphics card", if s.gpu_acceleration { "Turn off only if Overgrove looks broken" } else { "The processor draws everything, which is slower" }, s.gpu_acceleration),
             ("updates on", "Look for updates to Overgrove", "Once each time it opens", s.updates),
         ]);

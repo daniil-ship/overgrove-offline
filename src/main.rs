@@ -249,7 +249,7 @@ fn main() {
 }
 
 fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
-    let mut gpu_accel = store.settings.gpu_acceleration;
+    let mut gpu_accel = store.settings.gpu_acceleration && !store.settings.performance;
     let driver = std::thread::spawn(move || gfx::Device::open(gpu_accel));
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -292,10 +292,13 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
         let start = Instant::now();
         let (mut touched, mut was) = (Instant::now(), [0.0f32; 2]);
         let mut scales = rest::Scales::new();
+        let mut was_flat = false;
         // How long the picture on the screen may stand, and whether we were in front when it was drawn.
         let (mut still, mut front) = (None::<f32>, true);
         let mut away: Option<Instant> = None;
         let mut battery = (win::on_battery(), Instant::now());
+        let refresh = || { let dc = GetDC(None); let v = GetDeviceCaps(Some(dc), VREFRESH); ReleaseDC(None, dc); v.clamp(30, 360) as f32 };
+        let mut hz = refresh();
         let mut draw = || -> Result<bool> {
             // While a game runs, the player may have chosen that closing the window only puts it in the tray.
             if input(|i| i.closed) && app.waits_in_tray() {
@@ -318,10 +321,6 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             if app.store.settings.borderless != chrome::on() {
                 chrome::set(hwnd, app.store.settings.borderless);
             }
-            let optimize = app.store.settings.optimize;
-            if let Some((gfx, _)) = &mut view {
-                gfx.samples = if optimize { 2 } else { 4 };
-            }
             if tidied.elapsed().as_secs() >= 10 {
                 tidied = Instant::now();
                 win::tidy();
@@ -338,7 +337,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
                     win::trim();
                 }
                 // Out of sight for a moment, all of the graphics go. Behind the game the last picture may still be seen, so they stay.
-                if !(gone && optimize) {
+                if !gone {
                     away = None;
                 } else if away.get_or_insert_with(Instant::now).elapsed().as_secs() >= 3 && let Some(v) = view.take() {
                     kept = Some(keep(v));
@@ -351,9 +350,13 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
                 return Ok(false);
             }
             away = None;
-            if app.store.settings.gpu_acceleration != gpu_accel {
-                gpu_accel = app.store.settings.gpu_acceleration;
+            // Pages alone are little work, and the graphics card's driver would take more memory than all of Overgrove.
+            let flat = app.flat();
+            let chip = app.store.settings.gpu_acceleration && !(flat && size.0 * size.1 < 4_200_000);
+            if chip != gpu_accel {
+                gpu_accel = chip;
                 kept = view.take().map(keep);
+                win::tidy();
             }
             let again = std::mem::take(&mut asleep) || view.is_none();
             if view.is_none() {
@@ -376,7 +379,12 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             } else if textures {
                 gfx.reload();
             }
-            if again || textures {
+            if flat && !std::mem::replace(&mut was_flat, flat) {
+                gfx.sleep();
+            }
+            let back_again = was_flat && !flat;
+            was_flat = flat;
+            if again || textures || back_again {
                 app.islands_again(gfx);
                 still = None;
                 touched = Instant::now();
@@ -387,9 +395,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             if let Some(for_) = still && ahead == front && app.scene.calm() && !input(|i| i.waiting()) && !(ahead && app.party_awake()) {
                 let left = for_ - last.elapsed().as_secs_f32();
                 if left > 0.0 {
-                    if optimize {
-                        scales.weigh(touched.elapsed().as_secs_f32());
-                    }
+                    scales.weigh(touched.elapsed().as_secs_f32());
                     MsgWaitForMultipleObjects(None, false, (left * 1000.0).min(250.0) as u32 + 1, QS_ALLINPUT);
                     return Ok(false);
                 }
@@ -462,7 +468,10 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             let (skin, cape) = app.dressed();
             app.scene.step(if still.is_some() && touched.elapsed().as_secs_f32() > 0.4 { 0.0 } else { dt });
             let back: ID3D11Texture2D = gfx.swap.GetBuffer(0)?;
-            gfx.render(&app.scene, &skin, cape.as_deref(), size, &back)?;
+            app.bare = flat || !gfx.warm()?;
+            if !app.bare {
+                gfx.render(&app.scene, &skin, cape.as_deref(), size, &back)?;
+            }
             let wants = access::wants();
             (ui.asked, ui.typed) = (wants.press, wants.typed);
             if wants.focus.is_some() {
@@ -483,22 +492,27 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             drop(back);
             // Full speed while something answers the player, then slower, then not at all. See rest.rs.
             if ui.moving || !app.scene.calm() || (front && ui.mouse != was) || ui.down || (front && app.telling()) {
-                (touched, was) = (Instant::now(), ui.mouse);
+                touched = Instant::now();
             }
-            let hz = { let dc = GetDC(None); let v = GetDeviceCaps(Some(dc), VREFRESH); ReleaseDC(None, dc); v.clamp(30, 360) as f32 };
             was = ui.mouse;
             if battery.1.elapsed().as_secs() >= 5 {
                 battery = (win::on_battery(), Instant::now());
+                hz = refresh();
             }
             let idle = touched.elapsed().as_secs_f32() + if touched.elapsed().as_secs_f32() < 0.4 { 0.0 } else { script.idle };
-            let rate = rest::pace(rest::Now { on: optimize, front, battery: battery.0 || script.battery, motion: app.scene.motion, idle }, hz);
+            let rate = rest::pace(rest::Now { flat, front, battery: battery.0 || script.battery, motion: app.scene.motion, idle }, hz);
             // A blinking cursor needs a few pictures a second in front. A screen reader needs quick answers.
-            still = if rate.is_some() || access::on() { None } else if front { Some(0.25) } else { Some(1.0) };
+            still = if rate.is_some() || access::on() || app.bare && !flat { None } else if front && (ui.typing || !flat) { Some(0.25) } else { Some(1.0) };
             let rate = rate.unwrap_or(30.0);
-            if optimize && (app.scene.calm() || app.scene.loading.is_some()) {
+            if (app.scene.calm() || app.scene.loading.is_some()) && (flat || !app.bare) {
                 scales.weigh(touched.elapsed().as_secs_f32());
             }
             let every = (hz / rate).round().clamp(1.0, 4.0) as u32;
+            // The screen can only be told to wait four of its own pictures.
+            let left = 1.0 / rate - last.elapsed().as_secs_f32() - 4.0 / hz;
+            if hz / rate > 4.5 && left > 0.0 {
+                MsgWaitForMultipleObjects(None, false, (left * 1000.0) as u32, QS_ALLINPUT);
+            }
             let r = gfx.swap.Present(every, DXGI_PRESENT(0));
             if r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET {
                 // The graphics driver restarted (an update, a crash).

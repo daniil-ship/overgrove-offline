@@ -4,7 +4,7 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 
 ## Decisions
 - **All Rust, no Prism, no browser, no Qt.** Prism's core is no longer part of the product. `../prism-src` is reference only.
-- **Budget:** under 25 MB of memory once a page has settled, as Task Manager shows it. Opening takes 70 to 100 MB for a few seconds.
+- **Budget:** under 25 MB of memory once a page has settled, as Task Manager shows it. Opening takes 70 to 100 MB for a few seconds. Reserved memory (commit) at 1280x800: about 65 MB with the island, about 15 MB in Performance mode. An empty window with the graphics driver is already about 46.
 - **Font:** Apple's SF Pro when it is installed on the PC, otherwise the bundled Inter. SF Pro's licence does not allow shipping it.
 - **Minecraft textures are never shipped.** They are read from the player's own copy, or fetched from Mojang on first run.
 - **No account, no full game.** Without a Microsoft sign-in Minecraft starts in its official demo mode. Offline profiles come only after an account that owns the game.
@@ -88,7 +88,13 @@ Locked: custom skins, saving in the editor, skins by player name, outfits, capes
 An offline profile can be added up to ten times. Whoever has more keeps them.
 
 ## Resting
-With "Performance optimization" on, edges are smoothed with two samples a pixel instead of four, and the island stands still behind another window, slows down after 30 seconds without a touch and stands still after five minutes; on battery sooner. When a page has settled above 20 MB, Overgrove hands memory back to Windows, and leaves a page alone that takes it back at once.
+With the island on, it is drawn at the screen's full speed while something answers the player, then 30 times a second, and 20 after ten seconds. It stands still behind another window and after five minutes without a touch, on battery after one. When a page has settled above 20 MB, Overgrove hands memory back to Windows, and leaves a page alone that takes it back at once.
+
+**Performance mode** (`Settings::performance`, off by default, replaces "Performance optimization") has no island: `App::flat()` says when. Nothing is drawn until something changes, or once a second. Skins, the island builder and photos still show their world. Without the world Windows' software renderer (WARP) draws the pages, up to 4.2 million pixels: a graphics driver alone reserves about 18 MB, more than all of Overgrove then needs. Going to Skins and back builds the graphics again, which takes about 0.15 s.
+
+What keeps reserved memory down, measured with Intel's driver: constant buffers are DYNAMIC and meshes DEFAULT, because it reserves 2 MB for each of the first few others. The tile texture grows in steps of 32. The picture is drawn in four strips, so the smooth-edged copy is a quarter of the window.
+
+Starting: the pages are drawn first, over the plain sky. The shaders are made a few at a time while the pages already answer (`Gfx::warm`), because a driver that has never seen them takes up to a second.
 
 ## The borderless window
 Settings, Look, "Borderless window", on by default. The window keeps every style of a normal one; `WM_NCCALCSIZE` only takes the title bar away, and `WM_NCHITTEST` tells Windows which part of the top row is a title bar, a button or an edge. So dragging, snapping, shadows, round corners and the layouts on maximize are Windows' own. Whatever is drawn under the pointer (`Ui::over`) can be clicked, and the rest of the top 64 units moves the window. The buttons have a panel of their own, because islands and rooms of any colour pass behind them.
