@@ -18,7 +18,7 @@ The islands have animals and weather, and you can rebuild them block by block. D
 
 ![The New Year theme: 2027 in glowing blocks, fireworks, lanterns and party hats](docs/new-year.png)
 
-Versions 0.2.0 to 0.2.2 have a New Year theme, with a countdown and a firework show at midnight. From 30 January to 13 February it turns red and gold for the Lunar New Year. It is off until you turn it on, in Settings, Look.
+Versions 0.2.0 to 0.2.3 have a New Year theme, with a countdown and a firework show at midnight. From 30 January to 13 February it turns red and gold for the Lunar New Year. It is off until you turn it on, in Settings, Look.
 
 ## What it does
 

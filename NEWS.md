@@ -1,6 +1,6 @@
 # Overgrove offline — changelog
 
-## 0.2.2
+## 0.2.3
 
 ### New from Zour's 0.2.2 (merged in)
 
@@ -11,7 +11,7 @@
 
 ### New from Zour's 0.2.0 (merged in)
 
-- **Happy New Year 2027.** A theme in midnight blue and gold: fireworks, lanterns, party hats, a countdown on Home and a big show at midnight. Overgrove offers it once, and it is in Settings, Look. It leaves again after 0.2.2, and your own theme comes back. From 30 January to 13 February it turns red and gold for the Lunar New Year.
+- **Happy New Year 2027.** A theme in midnight blue and gold: fireworks, lanterns, party hats, a countdown on Home and a big show at midnight. Overgrove offers it once, and it is in Settings, Look. It leaves again after 0.2.3, and your own theme comes back. From 30 January to 13 February it turns red and gold for the Lunar New Year.
 - **Your world as your island.** Open the map of any world, drag to a spot you like, and that piece of it floats on Home.
 - **Trophies.** Fifteen things you have done in your worlds appear on the island.
 - **World time machine.** Each world's backups are a timeline with pictures. Going back puts the same world back, and backs up the present one first.
