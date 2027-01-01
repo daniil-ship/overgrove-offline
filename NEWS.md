@@ -2,6 +2,13 @@
 
 ## 0.2.2
 
+### New from Zour's 0.2.2 (merged in)
+
+- **Performance mode.** In Settings, Overgrove, you can turn the island off. Overgrove then uses no processor time to speak of while you leave it alone, and reserves about 15 MB of memory. Skins, photos and the island builder still show their 3D view. It replaces "Performance optimization", whose savings are now always on.
+- **Ready sooner.** The first page is there about 0.2 seconds after Overgrove opens, or 0.1 in Performance mode, and the island appears right after. Before, the first start after an install could take over a second to answer.
+- **Lighter with the island too.** It reserves about 65 MB where it was about 90, and takes less of the processor.
+- **Fixed:** on screens above 120 Hz the resting island was drawn more often than it should.
+
 ### New from Zour's 0.2.0 (merged in)
 
 - **Happy New Year 2027.** A theme in midnight blue and gold: fireworks, lanterns, party hats, a countdown on Home and a big show at midnight. Overgrove offers it once, and it is in Settings, Look. It leaves again after 0.2.2, and your own theme comes back. From 30 January to 13 February it turns red and gold for the Lunar New Year.

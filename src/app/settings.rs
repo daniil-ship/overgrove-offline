@@ -285,7 +285,6 @@ impl App {
             ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
             ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
             ("gpu accel", "GPU acceleration", if s.gpu_acceleration { "Hardware D3D11 rendering" } else { "Software WARP rendering" }, s.gpu_acceleration),
-            ("optimize", "Performance optimization", if s.optimize { "Less memory, and rests when unused or on battery" } else { "Always at full speed, with more memory" }, s.optimize),
             ("recent worlds", "Show recent worlds on Home", "Quick-play cards for your latest worlds", s.show_recent_worlds),
             ("compact instances", "Compact instance list", "Fit more instances on screen at once", s.compact_instances),
         ]);
@@ -306,7 +305,7 @@ impl App {
                     "weather" => &mut s.weather,
                     "animals" => &mut s.animals,
                     "trophies" => &mut s.trophies,
-                    "optimize" => &mut s.optimize,
+                    "performance" => &mut s.performance,
                     "gpu accel" => &mut s.gpu_acceleration,
                     "updates on" => &mut s.updates,
                     "discord" => &mut s.discord,
@@ -365,7 +364,7 @@ impl App {
         let mut y = v.y - off;
         let s = self.store.settings.clone();
         y = self.switches(u, v, y, &[
-            ("optimize", "Performance optimization", if s.optimize { "Less memory, and rests when unused or on battery" } else { "Always at full speed, with more memory" }, s.optimize),
+            ("performance", "Performance mode", if s.performance { "No island. Overgrove uses next to nothing while you leave it alone" } else { "Turn on to hide the island and use less of this PC" }, s.performance),
             ("gpu accel", "Use the graphics card", if s.gpu_acceleration { "Turn off only if Overgrove looks broken" } else { "The processor draws everything, which is slower" }, s.gpu_acceleration),
             ("updates on", "Look for updates to Overgrove", "Once each time it opens", s.updates),
         ]);

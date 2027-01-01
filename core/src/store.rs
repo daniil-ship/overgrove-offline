@@ -185,8 +185,8 @@ pub struct Settings {
     pub discord_username: bool,
     pub discord_standby: bool,
     pub gpu_acceleration: bool,
-    /// Give memory back, slow down and stand still while nobody uses Overgrove.
-    pub optimize: bool,
+    /// No island behind the pages: no work at all while nobody uses Overgrove, and less memory.
+    pub performance: bool,
     /// "tiny", "small", "normal", "large" or "huge"
     pub text_size: String,
     pub weather: bool,
@@ -232,7 +232,7 @@ impl Default for Settings {
             discord_username: true,
             discord_standby: true,
             gpu_acceleration: true,
-            optimize: true,
+            performance: false,
             text_size: "normal".into(),
             weather: true,
             animals: true,

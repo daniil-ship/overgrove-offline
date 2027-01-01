@@ -6,7 +6,7 @@
 //! this only matters to whoever cross-builds; a plain Windows build is unchanged.
 use std::{env, fs, path::Path};
 
-const ENTRIES: [&str; 11] = ["vsMain", "vsShadow", "psShadow", "psBlock", "psSkin", "psWater", "psPortal", "psCloud", "psCard", "vsSky", "psSky"];
+const ENTRIES: [&str; 13] = ["vsMain", "vsShadow", "psShadow", "psBlock", "psSkin", "psWater", "psPortal", "psCloud", "psCard", "vsSky", "psSky", "vsBits", "psBits"];
 
 fn main() {
     let out = env::var("OUT_DIR").unwrap();

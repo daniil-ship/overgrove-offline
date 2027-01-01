@@ -5,8 +5,8 @@ use std::time::Instant;
 /// What decides how often a picture is drawn.
 #[derive(Clone, Copy)]
 pub struct Now {
-    /// The setting "Performance optimization".
-    pub on: bool,
+    /// Nothing of the world is on the screen: the setting "Performance mode".
+    pub flat: bool,
     pub front: bool,
     pub battery: bool,
     pub motion: bool,
@@ -18,14 +18,10 @@ pub fn pace(n: Now, hz: f32) -> Option<f32> {
     if n.idle < 0.4 {
         return Some(if n.front { hz } else { 30.0 });
     }
-    if !n.on {
-        return Some(if n.front { 60.0 } else { 30.0 });
-    }
-    let (slow, still) = if n.battery { (0.4, 60.0) } else { (30.0, 300.0) };
-    if !n.front || !n.motion || n.idle >= still {
+    if n.flat || !n.front || !n.motion || n.idle >= if n.battery { 60.0 } else { 300.0 } {
         return None;
     }
-    Some(if n.idle >= slow { 30.0 } else { 60.0 })
+    Some(if n.idle >= 10.0 { 20.0 } else { 30.0 })
 }
 
 /// Hands memory back to Windows once a page has settled.
@@ -68,19 +64,18 @@ mod tests {
     use super::*;
     #[test]
     fn rests_by_the_rules() {
-        let n = Now { on: true, front: true, battery: false, motion: true, idle: 5.0 };
+        let n = Now { flat: false, front: true, battery: false, motion: true, idle: 5.0 };
         assert_eq!(pace(Now { idle: 0.1, ..n }, 144.0), Some(144.0));
-        assert_eq!(pace(n, 144.0), Some(60.0));
-        assert_eq!(pace(Now { idle: 31.0, ..n }, 144.0), Some(30.0));
+        assert_eq!(pace(n, 144.0), Some(30.0));
+        assert_eq!(pace(Now { idle: 11.0, ..n }, 144.0), Some(20.0));
         assert_eq!(pace(Now { idle: 301.0, ..n }, 144.0), None);
         // Behind another window it freezes, unless something is going on there.
         assert_eq!(pace(Now { front: false, ..n }, 144.0), None);
         assert_eq!(pace(Now { front: false, idle: 0.1, ..n }, 144.0), Some(30.0));
-        assert_eq!(pace(Now { battery: true, ..n }, 144.0), Some(30.0));
         assert_eq!(pace(Now { battery: true, idle: 61.0, ..n }, 144.0), None);
         assert_eq!(pace(Now { motion: false, ..n }, 144.0), None);
-        // Switched off, all is as it was before.
-        assert_eq!(pace(Now { on: false, idle: 999.0, ..n }, 144.0), Some(60.0));
-        assert_eq!(pace(Now { on: false, front: false, battery: true, ..n }, 144.0), Some(30.0));
+        // Without the world only what the player does is drawn.
+        assert_eq!(pace(Now { flat: true, ..n }, 144.0), None);
+        assert_eq!(pace(Now { flat: true, idle: 0.1, ..n }, 144.0), Some(144.0));
     }
 }

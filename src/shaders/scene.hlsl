@@ -138,6 +138,19 @@ float4 psPortal(V i) : SV_Target {
 float4 psCloud(V i) : SV_Target { return encode(tint.rgb * (0.80 + 0.20 * saturate(i.n.y) + 0.06 * i.n.x), tint.a); }
 float4 psCard(V i) : SV_Target { return tex.Sample(nearest, i.uv) * tint; }
 
+// Many small cubes in one go: the New Year's lanterns, hats, confetti and sparks.
+struct Bit { row_major float4x4 world; float4 tint; };
+cbuffer Bits : register(b2) { Bit bits[48]; };
+struct G { float4 pos : SV_Position; nointerpolation float4 colour : A; };
+G vsBits(In i, uint n : SV_InstanceID) {
+    G o;
+    o.pos = mul(mul(float4(i.p.xyz / 256.0, 1), bits[n].world), vp);
+    float3 up = normalize(mul(NORMALS[i.c.w], (float3x3)bits[n].world));
+    o.colour = float4(bits[n].tint.rgb * (0.80 + 0.20 * saturate(up.y) + 0.06 * up.x), bits[n].tint.a);
+    return o;
+}
+float4 psBits(G i) : SV_Target { return encode(i.colour.rgb, i.colour.a); }
+
 struct K { float4 pos : SV_Position; float3 d : A; };
 K vsSky(uint i : SV_VertexID) {
     K o;

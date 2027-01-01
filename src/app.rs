@@ -225,6 +225,10 @@ pub struct App {
     island_editor: Option<island::IslandEditor>,
     map: Option<Box<map::Map>>,
     custom_islands: HashMap<String, crate::world::IslandFile>,
+    /// Whose island was last looked for on the disk, and when.
+    island_seen: (String, Instant),
+    /// No world in this picture: Performance mode, or it isn't ready yet.
+    pub bare: bool,
     case: trophies::Case,
     last_input: Instant,
     launcher_since: u64,
@@ -312,7 +316,7 @@ impl App {
             textures: false, new_textures: false, card_to: None, quit: false, hwnd, tex_dir, tx, rx, waiting: None, versions: None, pings: HashMap::new(), pinged: None, skins: vec![], shown: None, wanted: Default::default(), trying: None, trying_cape: None, launch: None, playing: String::new(), playing_id: String::new(), playing_as: String::new(), since: None, background_runs: vec![], recorded: true,
             note: None, photo: None, photo_height: 0.0, note_shown: Default::default(), note_left: 0.0, sheet: None, sheet_shown: None, sheet_fresh: false, finder: None, copy: Default::default(), bedrock: Default::default(), find: Field::default(), name: Field::default(), address: Field::default(), version: None, loader: Loader::Vanilla, drag: None, menu: None, picked: None, jobs: Default::default(), browse: Default::default(), items: vec![], items_of: String::new(),
             friends: Default::default(), manage: Default::default(), mods: Default::default(), fresh: Default::default(), accounts: Accounts::open(&store.root), signin: None, capes: None, capes_local: vec![], part: Default::default(), offline: Field::default(), ely_user: Field::default(), ely_pass: Field::default(), what: Field::default(), report_log: String::new(), with_log: true, newer: None, window_button: 0, outfits: vec![], rail: Default::default(), downloads: None, editor: None, welcome: crate::setup::wanted().then(welcome::Welcome::new), ely_skin: None, fetching: false, fetched: 0.0, fetched_size: 0, bars: Default::default(), discord: None, told: false,
-            default_jvm, accent, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, map: None, custom_islands: HashMap::new(), case: Default::default(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
+            default_jvm, accent, recent_worlds: vec![], recent_worlds_of: String::new(), group_filter: String::new(), island_editor: None, map: None, custom_islands: HashMap::new(), island_seen: (String::new(), Instant::now()), bare: false, case: Default::default(), last_input: Instant::now(), launcher_since: now(), last_presence: None, minimized_for_launch: false, launch_started: 0, realms: vec![], realms_of: None, taskbar: (vec![], Instant::now()), watching: None, console_lines: vec![], console_poll: Instant::now(), console_cpu: (0, Instant::now(), 0.0), console_end: true, last_update_check: Instant::now(),
             store,
         };
         a.read_outfits();
@@ -782,10 +786,8 @@ impl App {
     }
     /// Called for every frame, and a few times a second while nothing is drawn.
     pub fn tick(&mut self) {
-        self.scene.hour = std::env::var("OVERGROVE_HOUR")
-            .ok()
-            .and_then(|h| h.parse().ok())
-            .unwrap_or_else(|| match self.store.settings.time_of_day.as_str() {
+        static HOUR: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| std::env::var("OVERGROVE_HOUR").ok()?.parse().ok());
+        self.scene.hour = HOUR.unwrap_or_else(|| match self.store.settings.time_of_day.as_str() {
                 "day" => 12.0,
                 "sunset" => 18.3,
                 "night" => 23.0,
@@ -1173,6 +1175,10 @@ impl App {
             self.window_buttons(u);
         }
     }
+    /// Performance mode: no world behind the page. Skins, the island builder and photos are about the world, so they keep it.
+    pub fn flat(&self) -> bool {
+        self.store.settings.performance && self.scene.page != Page::Skins && self.island_editor.is_none() && self.photo.is_none()
+    }
     pub fn dark(&self) -> bool {
         self.scene.party.is_some() || match self.store.settings.theme_mode.as_str() {
             "light" => false,
@@ -1226,8 +1232,11 @@ impl App {
         }
         if self.textures {
             if let Some(i) = self.current().cloned() {
-                if !self.custom_islands.contains_key(&i.id) && island::island_path(&self.store.root, &i.id).is_file() {
-                    self.sync_custom_island(&i.id, &i.biome, g);
+                if !self.custom_islands.contains_key(&i.id) && (self.island_seen.0 != i.id || self.island_seen.1.elapsed().as_secs() >= 2) {
+                    self.island_seen = (i.id.clone(), Instant::now());
+                    if island::island_path(&self.store.root, &i.id).is_file() {
+                        self.sync_custom_island(&i.id, &i.biome, g);
+                    }
                 }
             }
         }
@@ -1237,6 +1246,20 @@ impl App {
             None => theme_for(self.dark(), &self.store.settings.accent),
         };
         u.motion = self.store.settings.motion;
+        if self.flat() {
+            u.clear(u.theme.sunk);
+            // One block of the island stands where the island would.
+            if let Some(i) = self.current().filter(|_| self.scene.page != Page::Browse && self.map.is_none() && self.welcome.is_none()) {
+                let [w, h] = u.size;
+                let list = self.scene.page == Page::Instances && self.launch.is_none();
+                let s = if list { (w * 0.6 - 130.0).min(h - 420.0).min(330.0) } else { (w * 0.62 - 48.0).min(h * 0.62).min(440.0) };
+                let at = if list { [(w + 28.0 + (w * 0.4).min(440.0) - s) / 2.0, 110.0] } else { [w * 0.92 - s, (h - s) * 0.42] };
+                self.block_icon(u, &i.biome, at[0], at[1], s);
+            }
+        } else if self.bare {
+            // The sky that is about to appear.
+            u.clear(if self.scene.day() < 0.5 { hex(0x1C244D) } else { hex(0xCCE3FC) });
+        }
         if let Some(url) = self.active_cape() {
             self.ask_picture(&url, 2048);
             if !g.has_drawn(&url) {
@@ -1678,7 +1701,7 @@ impl App {
     }
     /// Colours for words that lie straight on the sky.
     fn on_sky(&self) -> ([f32; 4], [f32; 4]) {
-        if self.scene.day() < 0.5 { (NIGHT.ink, NIGHT.soft) } else { (DAY.ink, hex(0x26352C)) }
+        if if self.flat() { self.dark() } else { self.scene.day() < 0.5 } { (NIGHT.ink, NIGHT.soft) } else { (DAY.ink, hex(0x26352C)) }
     }
     fn folder(&mut self, id: &str) {
         if let Some(i) = self.store.instances.iter().find(|i| i.id == id && i.loader == Loader::Bedrock).cloned() {
@@ -2346,7 +2369,7 @@ impl App {
             "maprow" => self.map_press(b),
             "update" => if let Some(n) = self.newer.clone() { self.update_now(n) },
             "borderless" => self.store.settings.borderless = b != "off",
-            "rest" => self.store.settings.optimize = b != "off",
+            "performance" => self.store.settings.performance = b != "off",
             "accent" => {
                 self.store.settings.accent = b.into();
                 if let Some(c) = crate::ui::colour(b) {

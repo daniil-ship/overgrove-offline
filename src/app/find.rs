@@ -61,7 +61,7 @@ const TABLE: &[(&str, &str, Go)] = &[
     ("Weather and seasons", "rain snow", Go::Setting(Part::Island, "Weather and seasons")),
     ("Animals", "pets mobs island", Go::Setting(Part::Island, "Animals")),
     ("Trophies", "achievements awards island", Go::Setting(Part::Island, "Trophies")),
-    ("Launcher performance", "speed battery low power lighter", Go::Setting(Part::Overgrove, "Performance optimization")),
+    ("Performance mode", "launcher speed battery low power lighter optimization island off", Go::Setting(Part::Overgrove, "Performance mode")),
     ("Use the graphics card", "gpu hardware acceleration", Go::Setting(Part::Overgrove, "Use the graphics card")),
     ("Updates to Overgrove", "upgrade new version automatic", Go::Setting(Part::Overgrove, "Look for updates to Overgrove")),
     ("Show in Discord", "rich presence status", Go::Setting(Part::Overgrove, "Show in Discord")),

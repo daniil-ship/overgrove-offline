@@ -2,7 +2,7 @@
 
 # Overgrove offline
 
-Overgrove offline is an open-source Minecraft launcher under 10 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, downloads and opens Bedrock without the Store, and rests at under 25 MB of memory. Has offline support.
+Overgrove offline is an open-source Minecraft launcher under 10 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, downloads and opens Bedrock without the Store, and rests at under 25 MB of memory. Has offline support. With Performance mode on there is no island, and it rests at about 4 MB.
 
 The islands have animals and weather, and you can rebuild them block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
