@@ -441,7 +441,9 @@ impl App {
             let has = matches!(go, Go::Open(_) | Go::World(..));
             run = Some((go, second && has));
         }
-        leave |= u.click.is_some_and(|began| !p.has(began) && !p.has(u.mouse));
+        // Not on its first frame either: the click that pressed the button in the top row
+        // began outside the box, and would close it in the very frame it opened.
+        leave |= !fresh && u.click.is_some_and(|began| !p.has(began) && !p.has(u.mouse));
         // Nothing drawn after this may act on the same input.
         u.keys.clear();
         if leave || run.is_some() {
