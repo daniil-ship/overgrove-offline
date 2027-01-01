@@ -148,7 +148,7 @@ impl Launch {
             let run = || {
                 if instance.loader == crate::store::Loader::Bedrock {
                     let world = join.as_deref().and_then(|j| j.strip_prefix("world:"));
-                    let done = crate::bedrock::play(instance.version == "Preview", world, &s.cancel, &|phase, text, pid| {
+                    let done = crate::bedrock::play(instance.version == "Preview", instance.loader_version.is_some(), world, &s.cancel, &|phase, text, pid| {
                         s.pid.store(pid.unwrap_or(0), Relaxed);
                         if phase == Phase::Playing {
                             *lock(&s.playing_since) = Some(Instant::now());

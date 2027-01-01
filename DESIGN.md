@@ -98,6 +98,9 @@ Windows runs its own loop while a window is moved or resized, so drawing one pic
 ## Why there are no gaps
 Each block texture has its own layer, so neighbours cannot bleed in. Corners are whole 1/256ths of a block, so touching blocks share them exactly, and a block that has settled is never moved by the animation.
 
+## Bedrock versions
+The list is `LiteLDev/minecraft-windows-gdk-version-db` on GitHub. Only addresses on `*.xboxlive.com` whose file name is the package of that very version are used. The download is checked against the list's MD5 for damage; whether it is genuine, and whether the player owns the game, is Windows' own check in `Add-AppxPackage`. Overgrove never unpacks a package or copies the game out of it, so there is one release and one Preview at a time and no modded client. Worlds live outside the package and are backed up before every change.
+
 ## Testing
 `../.tools/shoot.sh "wait 3; shot a.png; skins; wait 2; shot b.png; quit"` runs the launcher on a hidden Windows desktop, so nothing appears on screen. Use low priority and one heavy job at a time.
 

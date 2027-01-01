@@ -8,7 +8,7 @@ use std::{collections::{HashMap, HashSet}, fs, path::Path, sync::{Arc, Condvar, 
 type At = (Dim, i32, i32);
 // shortcut: the cache under cache/maps is never pruned (tens of KB per explored area), add a size limit if it grows large.
 /// Raised when tiles are drawn differently, so old ones are drawn again.
-const LOOK: &str = "v1";
+const LOOK: &str = "v2";
 const ZOOM: [f32; 2] = [0.75, 12.0];
 
 /// Where the island was taken from, so it can be taken again.

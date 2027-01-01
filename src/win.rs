@@ -226,3 +226,9 @@ pub fn recycle(p: &Path) -> std::result::Result<(), String> {
     let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: flags as u16, ..Default::default() };
     if unsafe { SHFileOperationW(&mut op) } == 0 && !p.exists() { Ok(()) } else { Err("It couldn't be moved to the recycle bin.".into()) }
 }
+
+/// Free bytes for this player on the disk a folder is on. Nothing known counts as plenty.
+pub fn free_space(at: &std::path::Path) -> u64 {
+    let mut free = 0;
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&windows::core::HSTRING::from(at), Some(&mut free), None, None) }.map_or(u64::MAX, |()| free)
+}

@@ -43,12 +43,13 @@ pub struct Installed {
     pub version: String,
     /// What Windows starts it by.
     app: String,
+    folder: PathBuf,
 }
 
 /// The release and the Preview, as far as Microsoft Store installed them for this player.
 pub fn installed() -> Vec<Installed> {
     if let Some(base) = stand_in() {
-        return [false, true].into_iter().filter(|p| folder_of(&base, *p).exists()).map(|preview| Installed { preview, version: "1.26.0.0".into(), app: String::new() }).collect();
+        return [false, true].into_iter().filter(|p| folder_of(&base, *p).exists()).map(|preview| Installed { preview, version: "1.26.0.0".into(), app: String::new(), folder: PathBuf::new() }).collect();
     }
     const AT: PCWSTR = w!("Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages");
     let mut out: Vec<Installed> = vec![];
@@ -81,7 +82,7 @@ pub fn installed() -> Vec<Installed> {
                 let id = x.split("<Application ").nth(1)?.split("Id=\"").nth(1)?.split('"').next()?.to_string();
                 id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.').then_some(id)
             });
-            let new = Installed { preview, version: version.into(), app: format!("{title}_{publisher}!{}", id.as_deref().unwrap_or("Game")) };
+            let new = Installed { preview, version: version.into(), app: format!("{title}_{publisher}!{}", id.as_deref().unwrap_or("Game")), folder: root.into() };
             // An update leaves the old version listed for a while.
             out.retain(|o| o.preview != preview || numbers(&o.version) > numbers(version));
             if !out.iter().any(|o| o.preview == preview) {
@@ -92,6 +93,140 @@ pub fn installed() -> Vec<Installed> {
     }
     out.sort_by_key(|i| i.preview);
     out
+}
+
+// ---- Official versions ----
+
+/// Every version since Bedrock moved to its new format, with where Microsoft's servers keep it. Players keep the list, on GitHub.
+const LIST: &str = "https://raw.githubusercontent.com/LiteLDev/minecraft-windows-gdk-version-db/main/historical_versions.json";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    pub preview: bool,
+    /// As the game shows it: 1.26.70.03.
+    pub name: String,
+    urls: Vec<String>,
+    md5: Option<String>,
+}
+
+/// How Windows writes a version of the game: 1.26.70.03 is 1.26.7003.0.
+fn packaged(name: &str) -> Option<String> {
+    let n: Vec<u32> = name.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let [a, b, c, d] = n[..] else { return None };
+    (c < 1000 && d < 100).then(|| format!("{a}.{b}.{}.0", c * 100 + d))
+}
+/// The same the other way round, for showing it.
+pub fn shown(version: &str) -> String {
+    let n: Vec<u32> = version.split('.').filter_map(|p| p.parse().ok()).collect();
+    match n[..] {
+        [a, b, c, 0] => format!("{a}.{b}.{}.{:02}", c / 100, c % 100),
+        _ => version.into(),
+    }
+}
+impl Installed {
+    pub fn is(&self, name: &str) -> bool {
+        packaged(name).is_some_and(|p| p == self.version)
+    }
+}
+
+fn read_versions(b: &[u8]) -> Vec<Version> {
+    let all: Value = serde_json::from_slice(b).unwrap_or_default();
+    let mut out = vec![];
+    for (key, word, title, preview) in [("releaseVersions", "Release ", "Microsoft.MinecraftUWP", false), ("previewVersions", "Preview ", "Microsoft.MinecraftWindowsBeta", true)] {
+        for v in all[key].as_array().into_iter().flatten() {
+            let Some(name) = v["version"].as_str().and_then(|n| n.strip_prefix(word)) else { continue };
+            let Some(package) = packaged(name) else { continue };
+            // Only Microsoft's own servers, and only the very package this is meant to be.
+            let end = format!("/{title}_{package}_x64__8wekyb3d8bbwe.msixvc");
+            let ours = |u: &&str| u.strip_prefix("http://").and_then(|u| u.split('/').next()).is_some_and(|h| h.ends_with(".xboxlive.com")) && u.ends_with(&end);
+            let mut urls: Vec<String> = v["urls"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(ours).map(Into::into).collect();
+            urls.sort_by_key(|u| !u.contains("//assets"));
+            if !urls.is_empty() {
+                out.push(Version { preview, name: name.into(), urls, md5: v["md5"].as_str().map(Into::into) });
+            }
+        }
+    }
+    out.sort_by_key(|v| std::cmp::Reverse(numbers(&v.name)));
+    out
+}
+/// The official versions, newest first. Without internet, the list from last time.
+pub fn versions(root: &Path) -> Result<Vec<Version>, String> {
+    let v = read_versions(&crate::net::cached(LIST, &root.join("meta/bedrock-versions.json"), None)?);
+    if v.is_empty() { Err("The list of Bedrock versions can't be read right now. Try again later.".into()) } else { Ok(v) }
+}
+
+/// Gets a version's package from Microsoft's servers. `room` is asked first, with the bytes it still needs on the disk.
+pub fn download(root: &Path, v: &Version, room: &dyn Fn(u64) -> Result<(), String>, progress: Progress) -> Result<PathBuf, String> {
+    let whole = |p: &Path| v.md5.as_ref().is_none_or(|m| crate::net::md5_of(p).is_some_and(|f| f.eq_ignore_ascii_case(m)));
+    let mut last = String::new();
+    for url in v.urls.iter().take(4) {
+        let size = match crate::net::size(url) {
+            Ok(n) => n,
+            Err(e) => {
+                last = e;
+                continue;
+            }
+        };
+        let path = root.join("bedrock").join(url.rsplit('/').next().unwrap_or_default());
+        let job = crate::net::Job { url: url.clone(), path: path.clone(), sha1: None, size };
+        if job.present() && whole(&path) {
+            return Ok(path);
+        }
+        // The package, and the same again unpacked with some room to spare, less what an earlier try left.
+        room((size * 5 / 2).saturating_sub(fs::metadata(path.with_extension("part")).map_or(0, |m| m.len())))?;
+        let (stop, done) = (AtomicBool::new(false), std::sync::atomic::AtomicI64::new(0));
+        let words = format!("Downloading Bedrock {}", v.name);
+        let got = crate::net::download_wide(&job, 32 << 20, &stop, &|n| {
+            let at = (done.fetch_add(n, Relaxed) + n).max(0) as u64;
+            if !progress(&format!("{words}{}", crate::net::amount(at, size)), at as f32 / size as f32) {
+                stop.store(true, Relaxed);
+            }
+        });
+        match got {
+            Ok(()) if whole(&path) => return Ok(path),
+            Ok(()) => {
+                let _ = fs::remove_file(&path);
+                last = format!("Bedrock {} arrived damaged. Try again.", v.name);
+            }
+            Err(e) if stop.load(Relaxed) => return Err(e),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Lets Windows put a downloaded version in place of the one that is there. Windows checks that it is Microsoft's
+/// and, like for any Store game, whether this player owns it.
+pub fn put_in(package: &Path, v: &Version) -> Result<(), String> {
+    if stand_in().is_some() {
+        return Err("This is a test folder, so nothing was installed.".into());
+    }
+    ask_windows("Add-AppxPackage -Path $env:OVERGROVE_A -ForceUpdateFromAnyVersion", [package.as_os_str(), "".as_ref()]).map_err(|e| refused(&e))?;
+    if installed().iter().any(|i| i.preview == v.preview && i.is(&v.name)) { Ok(()) } else { Err("Windows said it was done, but that version isn't there. Open Microsoft Store once, then try again.".into()) }
+}
+/// One of Windows' own commands for apps. What it works on goes in beside it, never into its text.
+fn ask_windows(command: &str, [a, b]: [&std::ffi::OsStr; 2]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let windows = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
+    let out = std::process::Command::new(windows.join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; try {{ {command} }} catch {{ [Console]::Out.Write($_.Exception.Message); exit 1 }}")])
+        .env("OVERGROVE_A", a)
+        .env("OVERGROVE_B", b)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stdout).into()) }
+}
+/// What Windows answered, in words that help.
+fn refused(said: &str) -> String {
+    let code = said.find("0x").and_then(|n| said.get(n..n + 10)).unwrap_or("").to_ascii_uppercase();
+    match code.as_str() {
+        "0X80073D02" => "Minecraft Bedrock is still open. Close it, then try again.".into(),
+        "0X80070070" | "0X80073CF4" => "There isn't enough free space on the disk to install it.".into(),
+        "0X803F8001" | "0X803F800E" | "0X803F700C" => "Microsoft Store says this account doesn't own Minecraft for Windows. Sign in to Microsoft Store with the one that does, then try again.".into(),
+        "" => "Windows couldn't install that version. Open Microsoft Store and the Xbox app once, then try again.".into(),
+        c => format!("Windows couldn't install that version ({}). Make sure Gaming Services is up to date in Microsoft Store, then try again.", c.replace("0X", "0x")),
+    }
 }
 
 fn shell(what: &str) -> bool {
@@ -105,6 +240,9 @@ pub fn open_store(preview: bool) {
 
 /// The running game, if any. Both editions share the program's name, so the folder tells them apart.
 fn process(preview: bool) -> Option<u32> {
+    running("Minecraft.Windows.exe", Some(preview))
+}
+fn running(program: &str, preview: Option<bool>) -> Option<u32> {
     unsafe {
         let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
@@ -112,7 +250,7 @@ fn process(preview: bool) -> Option<u32> {
         let mut more = Process32FirstW(all, &mut e).is_ok();
         while more && found.is_none() {
             let name = String::from_utf16_lossy(&e.szExeFile[..e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0)]);
-            if name.eq_ignore_ascii_case("Minecraft.Windows.exe") {
+            if name.eq_ignore_ascii_case(program) {
                 let mut at = [0u16; 1024];
                 let mut len = 1024;
                 let known = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID).is_ok_and(|h| {
@@ -122,7 +260,7 @@ fn process(preview: bool) -> Option<u32> {
                 });
                 let at = String::from_utf16_lossy(&at[..len as usize]);
                 // One that hides its folder counts as both: worlds are safer that way.
-                if !known || (at.contains("Preview") || at.contains("WindowsBeta")) == preview {
+                if !known || preview.is_none_or(|p| p == (at.contains("Preview") || at.contains("WindowsBeta"))) {
                     found = Some(e.th32ProcessID);
                 }
             }
@@ -134,7 +272,8 @@ fn process(preview: bool) -> Option<u32> {
 }
 
 /// Opens the game the way the Start menu does, or straight into one of its worlds, and stays until it closes.
-pub(crate) fn play(preview: bool, world: Option<&str>, cancel: &AtomicBool, say: &dyn Fn(Phase, &str, Option<u32>)) -> Result<(), String> {
+/// With `keep` the version that is there is opened as it is: the Start menu's way updates an older one first.
+pub(crate) fn play(preview: bool, keep: bool, world: Option<&str>, cancel: &AtomicBool, say: &dyn Fn(Phase, &str, Option<u32>)) -> Result<(), String> {
     let game = installed().into_iter().find(|i| i.preview == preview).ok_or("Minecraft Bedrock isn't installed. Get it from Microsoft Store, then press Play again.")?;
     if stand_in().is_some() {
         return Err("This is a test folder, so the game was not started.".into());
@@ -145,16 +284,27 @@ pub(crate) fn play(preview: bool, world: Option<&str>, cancel: &AtomicBool, say:
         Some(id) => format!("minecraft://connect?localLevelId={}", encoded(id)),
         None => format!("shell:AppsFolder\\{}", game.app),
     };
-    if !shell(&what) {
+    let opened = if keep {
+        let family = game.app.split('!').next().unwrap_or_default();
+        ask_windows("Invoke-CommandInDesktopPackage -PackageFamilyName $env:OVERGROVE_A -AppId Game -Command $env:OVERGROVE_B", [family.as_ref(), game.folder.join("Minecraft.Windows.exe").as_os_str()]).is_ok()
+    } else {
+        shell(&what)
+    };
+    if !opened {
         return Err("Windows couldn't open Minecraft Bedrock. Open it once from the Start menu, then try again.".into());
     }
-    let asked = Instant::now();
+    let mut asked = Instant::now();
     let mut pid = loop {
         if cancel.load(Relaxed) {
             return Ok(());
         }
         if let Some(p) = process(preview) {
             break p;
+        }
+        // After a change of version Windows unpacks the game first, in a window of its own, and opens it when that is done.
+        if asked.elapsed().as_secs() > 5 && running("gamingservicesui.exe", None).is_some() {
+            say(Phase::Starting, "Windows is unpacking the game. It opens by itself", None);
+            asked = Instant::now();
         }
         if asked.elapsed().as_secs() > 120 {
             return Err("Minecraft Bedrock didn't open. Open it once from the Start menu: it may want to update or sign in first.".into());
@@ -779,6 +929,39 @@ fn write_list(file: &Path, list: &[Value]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OVERGROVE_BEDROCK_TRY="version;folder" gets a Preview version and has Windows install it.
+    #[test]
+    #[ignore = "changes the Preview installed on this PC"]
+    fn a_real_version_goes_in() {
+        let v = std::env::var("OVERGROVE_BEDROCK_TRY").unwrap();
+        let (name, root) = v.split_once(';').unwrap();
+        let v = versions(Path::new(root)).unwrap().into_iter().find(|v| v.preview && v.name == name).unwrap();
+        let t = Instant::now();
+        let file = download(Path::new(root), &v, &|_| Ok(()), &|_, _| true).unwrap();
+        println!("downloaded after {:?}", t.elapsed());
+        println!("{:?} after {:?}; now {:?}", put_in(&file, &v), t.elapsed(), installed());
+    }
+
+    #[test]
+    fn versions_come_only_from_microsofts_servers() {
+        for (name, full) in [("1.26.70.03", "1.26.7003.0"), ("1.27.0.22", "1.27.22.0"), ("1.21.120.21", "1.21.12021.0")] {
+            assert_eq!((packaged(name).as_deref(), shown(full).as_str()), (Some(full), name));
+        }
+        let good = "http://assets1.xboxlive.com/1/a/Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe.msixvc";
+        let list = json!({"releaseVersions": [
+            {"version": "Release 1.26.9.01", "urls": ["http://assets2.xboxlive.com/Microsoft.MinecraftUWP_1.26.901.0_x64__8wekyb3d8bbwe.msixvc"]},
+            {"version": "Release 1.26.70.03", "urls": [good.replace("assets1.xboxlive.com", "evil.example"), good.replace("xboxlive.com", "xboxlive.com.evil.example"), good.replace("7003", "7001"), good]},
+            {"version": "Release 1.26.71.01", "urls": ["http://evil.example/x.msixvc"]},
+            {"version": "Release ../../x", "urls": [good]},
+        ]});
+        let v = read_versions(list.to_string().as_bytes());
+        assert_eq!(v.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["1.26.70.03", "1.26.9.01"]);
+        assert_eq!(v[0].urls, [good]);
+        assert!(read_versions(b"<html>").is_empty());
+        assert!(refused("Deployment failed with HRESULT: 0x80073D02, in use").contains("Close it"));
+        assert!(refused("").contains("couldn't install"));
+    }
 
     const A: &str = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
     const B: &str = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";

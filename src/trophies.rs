@@ -5,7 +5,8 @@ use std::{fs, path::Path};
 
 enum Shape {
     Cube,
-    Low(u8),
+    Cake,
+    Table,
     Egg,
     Beacon,
     Bell,
@@ -29,12 +30,12 @@ pub const ALL: [Trophy; 15] = [
     t("Beacon: you lit a beacon", "beacon", "beacon", Shape::Beacon, &["nether/create_beacon", "achievement.fullBeacon"], None),
     t("Netherite block: you made a netherite ingot", "netherite_block", "netherite_block", Shape::Cube, &["nether/netherite_armor"], Some(("crafted:netherite_ingot", 1))),
     t("Diamond block: you found diamonds", "diamond_block", "diamond_block", Shape::Cube, &["story/mine_diamond", "achievement.diamonds"], None),
-    t("Cake: you played a whole Minecraft day", "cake_side", "cake_top", Shape::Low(8), &[], Some(("play", 24_000))),
+    t("Cake: you played a whole Minecraft day", "cake_side", "cake_top", Shape::Cake, &[], Some(("play", 24_000))),
     t("Jukebox: you played for ten hours", "jukebox_side", "jukebox_top", Shape::Cube, &[], Some(("play", 720_000))),
     t("End stone: you reached the End", "end_stone", "end_stone", Shape::Cube, &["story/enter_the_end", "achievement.theEnd"], None),
     t("Obsidian: you went to the Nether", "obsidian", "obsidian", Shape::Cube, &["story/enter_the_nether", "achievement.portal"], None),
     t("Bell: you saved a village from a raid", "bell_side", "bell_top", Shape::Bell, &["adventure/hero_of_the_village"], None),
-    t("Enchanting table: you enchanted something", "enchanting_table_side", "enchanting_table_top", Shape::Low(12), &["story/enchant_item", "achievement.enchantments"], None),
+    t("Enchanting table: you enchanted something", "enchanting_table_side", "enchanting_table_top", Shape::Table, &["story/enchant_item", "achievement.enchantments"], None),
     t("Emerald block: you traded with a villager", "emerald_block", "emerald_block", Shape::Cube, &["adventure/trade"], Some(("traded_with_villager", 1))),
     t("Target: you defeated 100 mobs", "target_side", "target_top", Shape::Cube, &[], Some(("mob_kills", 100))),
     t("Prismarine: you caught a fish", "prismarine", "prismarine", Shape::Cube, &["husbandry/fishy_business"], Some(("fish_caught", 1))),
@@ -113,10 +114,10 @@ pub fn place(mask: u16, ground: &Ground, player: [i32; 2], animals: &[[i32; 2]])
             (level && (y - base).abs() <= 3 && !portal && !near(p, player, 1) && !animals.iter().any(|a| near(p, *a, 0))).then_some([p[0], y, p[1]])
         })
         .collect();
-    // A loose ring around the player, filled from the front.
+    // A loose ring around the player, filled from the front. Where a plant grows only if there is nowhere else: it would grow through.
     spots.sort_by_key(|s| {
         let (x, z) = ((s[0] - player[0]) as f32, (s[2] - player[1]) as f32);
-        ((x.hypot(z) - 4.0).abs() * 10.0 - z * 2.0 + x.abs()) as i32
+        (!ground.bare([s[0], s[2]]), ((x.hypot(z) - 4.0).abs() * 10.0 - z * 2.0 + x.abs()) as i32)
     });
     let mut out: Vec<(usize, [i32; 3])> = vec![];
     for n in (0..ALL.len()).filter(|n| mask & 1 << n != 0) {
@@ -134,31 +135,36 @@ pub fn mesh(n: usize, tiles: &mut Tiles) -> Mesh {
     let t = &ALL[n];
     let (side, top) = (tiles.id(t.side), tiles.id(t.top));
     let mut m = Mesh::default();
-    let mut put = |a: [f32; 3], b: [f32; 3], side: u16, top: u16| {
-        let at = [-0.5, 0.0, -0.5];
-        m.cuboid(at, a, b, side, [0, 0, 16, 16], [0, 0, 16, 16]);
-        // The box was made with its side picture all over: lay the top picture just above it.
-        if top != side {
-            m.cuboid(at, [a[0], b[1], a[2]], [b[0], b[1] + 0.1, b[2]], top, [0, 0, 16, 1], [0, 0, 16, 16]);
-        }
+    const ALL_OF_IT: [u8; 4] = [0, 0, 16, 16];
+    // A box with the parts of the pictures that belong on it.
+    let mut put = |a: [f32; 3], b: [f32; 3], side: (u16, [u8; 4]), top: (u16, [u8; 4])| m.boxed([-0.5, 0.0, -0.5], a, b, side, top);
+    // A box as wide as it is deep, `r` from its middle: it shows what the game shows at that place in the block.
+    let at = |r: u8, low: u8, high: u8, layer: u16| {
+        let (wide, edge) = (r * 2, 8 - r);
+        ([edge as f32, low as f32, edge as f32], [(8 + r) as f32, high as f32, (8 + r) as f32], (layer, [edge, 16 - high, wide, high - low]), (layer, [edge, edge, wide, wide]))
     };
     match t.shape {
-        Shape::Cube => put([3.0, 0.0, 3.0], [13.0, 10.0, 13.0], side, top),
-        Shape::Low(h) => put([2.0, 0.0, 2.0], [14.0, h as f32, 14.0], side, top),
+        Shape::Cube => put([3.0, 0.0, 3.0], [13.0, 10.0, 13.0], (side, ALL_OF_IT), (top, ALL_OF_IT)),
+        Shape::Cake => {
+            let (a, b, s, _) = at(7, 0, 8, side);
+            put(a, b, s, (top, [1, 1, 14, 14]));
+        }
+        Shape::Table => put([1.0, 0.0, 1.0], [15.0, 10.5, 15.0], (side, [0, 4, 16, 12]), (top, ALL_OF_IT)),
         Shape::Egg => {
-            for (r, y0, y1) in [(4.0, 0.0, 1.0), (6.0, 1.0, 3.0), (7.0, 3.0, 8.0), (6.0, 8.0, 11.0), (4.5, 11.0, 13.0), (3.0, 13.0, 14.0), (1.5, 14.0, 15.0)] {
-                put([8.0 - r, y0, 8.0 - r], [8.0 + r, y1, 8.0 + r], side, top);
+            for (r, low, high) in [(5, 0, 1), (6, 1, 3), (7, 3, 8), (6, 8, 11), (5, 11, 13), (4, 13, 14), (3, 14, 15), (2, 15, 16)] {
+                let (a, b, s, t) = at(r, low, high, side);
+                put(a, b, s, t);
             }
         }
         Shape::Beacon => {
-            let base = tiles.id("obsidian");
-            put([2.0, 0.0, 2.0], [14.0, 3.0, 14.0], base, base);
-            put([4.0, 3.0, 4.0], [12.0, 11.0, 12.0], side, top);
+            let (a, b, s, t) = at(6, 0, 3, tiles.id("obsidian"));
+            put(a, b, s, t);
+            put([3.0, 3.0, 3.0], [13.0, 13.0, 13.0], (side, ALL_OF_IT), (top, ALL_OF_IT));
         }
+        // Its pictures are only 8 wide: the bell itself, and the rim below it.
         Shape::Bell => {
-            put([3.0, 0.0, 3.0], [13.0, 3.0, 13.0], side, top);
-            put([4.0, 3.0, 4.0], [12.0, 10.0, 12.0], side, top);
-            put([6.0, 10.0, 6.0], [10.0, 12.0, 10.0], side, top);
+            put([2.0, 0.0, 2.0], [14.0, 3.0, 14.0], (side, [0, 7, 8, 2]), (top, [0, 0, 8, 8]));
+            put([3.5, 3.0, 3.5], [12.5, 13.5, 12.5], (side, [1, 0, 6, 7]), (top, [1, 1, 6, 6]));
         }
     }
     m
@@ -184,6 +190,18 @@ mod tests {
         assert!(has("Dragon") && has("Cake") && has("Obsidian") && !has("Diamond") && !has("Jukebox"));
         assert_eq!(got.count_ones(), 3);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn pictures_fit_their_boxes() {
+        // The clear part of a picture must never end up on a trophy.
+        for (word, [x0, y0, x1, y1]) in [("Cake", [1, 1, 15, 16]), ("Enchanting", [0, 0, 16, 16]), ("Bell", [0, 0, 8, 9])] {
+            let n = ALL.iter().position(|t| t.words.starts_with(word)).unwrap();
+            let m = mesh(n, &mut Tiles::default());
+            assert!(m.v.iter().all(|v| (x0..=x1).contains(&v.uv[0]) && (y0..=y1).contains(&v.uv[1])), "{word}");
+            let low = m.v.iter().filter(|v| v.normal > 1).map(|v| v.uv[1]).min().unwrap();
+            assert_eq!(low, match word { "Cake" => 8, "Enchanting" => 4, _ => 0 });
+        }
     }
 
     #[test]

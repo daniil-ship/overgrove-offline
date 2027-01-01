@@ -24,7 +24,7 @@ Versions 0.2.0 to 0.2.2 have a New Year theme, with a countdown and a firework s
 
 - **Instances** for releases, snapshots, pre-releases, experiments, betas and alphas, with Fabric, Quilt, Forge and NeoForge. Java is fetched for you.
 - **Horizon**, the open-source Rust remake of the game, with its own mod library and a choice of versions. It needs an account that owns Minecraft: it has no demo.
-- **Bedrock:** opens your own Minecraft for Windows, backs up its worlds, and adds add-ons from a file.
+- **Bedrock:** downloads any official version since 1.21.120 from Microsoft's servers, backs up your worlds, and adds add-ons from a file. You need to own Minecraft for Windows.
 - **Modrinth inside:** mods, resource packs, shaders, data packs and modpacks, with every filter, held to the version and loader of the instance.
 - **Optimize** adds well-known performance mods and a sensible amount of memory, and can undo it.
 - **Skins:** a wardrobe, one-click outfits, a skin editor that paints on the player, and skins by player name.

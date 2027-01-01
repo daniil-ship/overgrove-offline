@@ -8,7 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/overgrove.ico");
     println!("cargo:rerun-if-changed=build.rs");
     let src = fs::read("src/shaders/scene.hlsl").unwrap();
-    for entry in ["vsMain", "vsShadow", "psShadow", "psBlock", "psSkin", "psWater", "psPortal", "psCloud", "psCard", "vsSky", "psSky"] {
+    for entry in ["vsMain", "vsShadow", "psShadow", "psBlock", "psSkin", "psWater", "psPortal", "psCloud", "psCard", "vsSky", "psSky", "vsBits", "psBits"] {
         let (e, t) = (format!("{entry}\0"), if entry.starts_with("vs") { "vs_5_0\0" } else { "ps_5_0\0" });
         unsafe {
             let (mut code, mut err) = (None, None);

@@ -365,6 +365,10 @@ impl Section<'_> {
     }
 }
 
+fn whole(status: &str) -> bool {
+    matches!(bare(status), "features" | "initialize_light" | "light" | "spawn" | "full")
+}
+
 /// The sections of a chunk, highest first. None for old or unreadable chunks.
 pub fn sections(nbt: &[u8]) -> Option<Vec<Section<'_>>> {
     let mut c = Cursor(nbt);
@@ -379,8 +383,8 @@ pub fn sections(nbt: &[u8]) -> Option<Vec<Section<'_>>> {
                 return None;
             }
         } else if matches!(name, "Status" | "status") && t == 8 {
-            // Chunks still being made hold bare stone; the game's maps don't show them either.
-            if !c.str()?.ends_with("full") {
+            // Chunks still being made hold bare stone. From "features" on, every block is in place and only light and animals are missing.
+            if !whole(c.str()?) {
                 return None;
             }
         } else if name == "sections" && t == 9 {
@@ -734,7 +738,7 @@ fn plain(name: &str, has: &dyn Fn(&str) -> bool) -> Option<String> {
     // Fences and buttons of one wood are named for its planks already.
     let n = n.strip_suffix("_pane").unwrap_or(&n);
     let n = n.strip_suffix("_wood").map_or_else(|| n.to_string(), |w| format!("{w}_log"));
-    if ["_sapling", "_tulip", "_leaves", "_fungus"].iter().any(|s| n.ends_with(s)) || matches!(n.as_str(), "poppy" | "dandelion" | "allium" | "blue_orchid" | "cornflower" | "oxeye_daisy" | "lily_of_the_valley" | "wither_rose" | "soul_torch" | "redstone_torch" | "torch" | "red_mushroom" | "brown_mushroom" | "dead_bush" | "sugar_cane") {
+    if n.ends_with("_leaves") || crate::world::cross(&n) {
         return Some(n);
     }
     if has(&n) {
@@ -753,10 +757,10 @@ fn ground(block: &str) -> bool {
 }
 /// Blocks that don't fill their cube, so they hide nothing behind them.
 fn plant(b: &str) -> bool {
-    b.ends_with("_sapling") || b.ends_with("_tulip") || b.ends_with("_fungus") || b.ends_with("_lantern") && b != "sea_lantern" || matches!(b, "short_grass" | "fern" | "poppy" | "dandelion" | "allium" | "blue_orchid" | "cornflower" | "oxeye_daisy" | "lily_of_the_valley" | "wither_rose" | "torch" | "soul_torch" | "redstone_torch" | "red_mushroom" | "brown_mushroom" | "dead_bush" | "sugar_cane" | "lantern" | "campfire" | "soul_campfire" | "chest" | "flower_pot")
+    crate::world::cross(b) || b.ends_with("lantern") && b != "sea_lantern" || matches!(b, "campfire" | "soul_campfire" | "chest" | "flower_pot")
 }
 fn full(b: &str) -> bool {
-    !plant(b) && b != "water" && !b.ends_with("_leaves")
+    !plant(b) && b != "water" && !b.ends_with("_leaves") && !crate::world::see_through(b)
 }
 
 /// Cuts the square around `x`, `z` out of the world and makes it float: tapered below, buried blocks left out,
@@ -900,6 +904,26 @@ mod tests {
         out.extend(s.as_bytes());
     }
     #[test]
+    #[ignore = "draws real map tiles: OVERGROVE_MAP=world;tx;tz;out"]
+    fn draws_a_real_place() {
+        let v = std::env::var("OVERGROVE_MAP").unwrap();
+        let v: Vec<&str> = v.split(';').collect();
+        let dir = Dim::Overworld.regions(Path::new(v[0]));
+        let (x, z): (i32, i32) = (v[1].parse().unwrap(), v[2].parse().unwrap());
+        let mut c = Colours::new();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let t = std::time::Instant::now();
+                let i = tile(&dir, Dim::Overworld, x + dx, z + dz, &mut c);
+                println!("{} {} {:?} filled {:?}", x + dx, z + dz, t.elapsed(), i.as_ref().map(|i| i.px.chunks(4).filter(|p| p[3] > 0).count() * 100 / (PX * PX)));
+                if let Some(i) = i {
+                    std::fs::write(format!("{}/{}_{}.png", v[3], dx + 1, dz + 1), crate::tex::encode(&i)).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_servers_world_gets_its_name_and_the_newer_player() {
         assert_eq!(gzip(b"123456789")[24..28], 0xCBF4_3926u32.to_le_bytes());
         let d = std::env::temp_dir().join(format!("overgrove-back-{}", std::process::id()));
@@ -989,6 +1013,12 @@ mod tests {
             assert!(f.edits.iter().all(|e| !e.block.contains(':')));
             std::fs::remove_dir_all(w).unwrap();
         }
+    }
+
+    #[test]
+    fn chunks_with_all_their_blocks_are_shown() {
+        assert!(["minecraft:full", "full", "minecraft:initialize_light", "features"].into_iter().all(whole));
+        assert!(!["minecraft:terrain", "minecraft:noise_biomes", "structure_starts", "carvers"].into_iter().any(whole));
     }
 
     #[test]

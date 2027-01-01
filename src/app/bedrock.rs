@@ -1,5 +1,5 @@
-//! Minecraft Bedrock: its instance, worlds, and add-ons from files. The game has one folder for everything,
-//! so there is one instance for the release and one for the Preview.
+//! Minecraft Bedrock: its instances, worlds, and add-ons from files. Windows holds one release and one Preview at a
+//! time, with one folder each for everything. An instance can want a certain version; Play puts that one in first.
 use super::manage::{Tab, back_up, megabytes, read_backups, when};
 use super::*;
 use overgrove_core::bedrock::*;
@@ -20,6 +20,11 @@ struct Awaited {
 #[derive(Default)]
 pub struct State {
     games: Option<Vec<Installed>>,
+    /// The official versions; None while asking.
+    versions: Option<Result<Vec<Version>, String>>,
+    /// The version chosen in New instance. Empty: the one Microsoft Store has.
+    wanted: String,
+    asked: bool,
     /// The Preview is chosen in New instance.
     preview: bool,
     /// Worlds and packs, or why there are none yet.
@@ -48,8 +53,32 @@ impl App {
         self.current().filter(|i| i.loader == Loader::Bedrock).cloned()
     }
     fn look_for_bedrock(&mut self) {
+        self.ask_bedrock_versions();
         self.bedrock.games = None;
         self.later(installed, |a, g| a.bedrock.games = Some(g));
+    }
+
+    fn ask_bedrock_versions(&mut self) {
+        if matches!(self.bedrock.versions, Some(Ok(_))) {
+            return;
+        }
+        self.bedrock.versions = None;
+        let root = self.store.root.clone();
+        self.later(move || overgrove_core::bedrock::versions(&root), |a, v| a.bedrock.versions = Some(v));
+    }
+    /// Chooses a version. Some when another one was picked; empty for the one Microsoft Store has.
+    fn bedrock_version(&mut self, u: &mut Ui, key: &str, b: Rect, preview: bool, now: &str) -> Option<String> {
+        let mut names: Vec<String> = match &self.bedrock.versions {
+            Some(Ok(v)) => v.iter().filter(|v| v.preview == preview).map(|v| v.name.clone()).collect(),
+            _ => vec![],
+        };
+        if !now.is_empty() && !names.iter().any(|n| n == now) {
+            names.insert(0, now.into());
+        }
+        names.insert(0, "The one from Microsoft Store".into());
+        let at = names.iter().position(|n| n == now).unwrap_or(0);
+        let n = self.dropdown(u, key, b, "Minecraft version", &names, at)?;
+        Some(if n == 0 { String::new() } else { names[n].clone() })
     }
 
     // ---- New instance ----
@@ -59,25 +88,41 @@ impl App {
         if fresh {
             self.look_for_bedrock();
         }
-        y += u.block("Minecraft for Windows, from Microsoft Store. You sign in inside the game, not here. Overgrove opens it, backs up your worlds and puts add-ons in.", x, y + 4.0, iw, 15.0, false, t.soft) + 20.0;
+        y += u.block("Minecraft for Windows. Overgrove gets any official version since 1.21.120 from Microsoft's servers, backs up your worlds and puts add-ons in. You sign in inside the game, not here.", x, y + 4.0, iw, 15.0, false, t.soft) + 20.0;
         let mut bx = x - 2.0;
         for (n, p) in [("Release", false), ("Preview", true)] {
             let bw = u.measure(n, 15.0, true) + 24.0;
             if self.choice(u, n, r(bx, y, bw, 38.0), self.bedrock.preview == p) {
                 self.bedrock.preview = p;
+                self.bedrock.wanted.clear();
             }
             bx += bw + 4.0;
         }
         y += 54.0;
+        let wanted = self.bedrock.wanted.clone();
+        if let Some(v) = self.bedrock_version(u, "bedrock version", r(x, y, iw, 44.0), self.bedrock.preview, &wanted) {
+            self.bedrock.wanted = v;
+        }
+        y += 58.0;
+        if let Some(Err(e)) = &self.bedrock.versions {
+            y += u.block(e, x, y, iw, 14.0, false, t.bad) + 8.0;
+        }
         let p = self.bedrock.preview;
         let name = if p { "Minecraft Preview" } else { "Minecraft for Windows" };
         let Some(games) = self.bedrock.games.clone() else {
             u.text("Looking for the game", x, y, iw, 15.0, false, t.soft);
             return;
         };
-        let Some(game) = games.iter().find(|g| g.preview == p) else {
+        let game = games.iter().find(|g| g.preview == p);
+        if !wanted.is_empty() {
+            y += u.block(&if game.is_some_and(|g| g.is(&wanted)) { format!("{name} {wanted} is installed.") } else { format!("Play downloads {wanted}, about 2 GB, and Windows installs it. That takes a few minutes the first time.") }, x, y, iw, 15.0, true, t.ink) + 6.0;
+            u.block("Windows keeps one version at a time, so changing it means downloading again. Your worlds are backed up first. Older versions can't open worlds from newer ones. You need to own the game on the account in Microsoft Store.", x, y, iw, 14.0, false, t.soft);
+            self.bedrock_create_button(u, r(x, foot, iw, 48.0), &wanted);
+            return;
+        }
+        let Some(game) = game else {
             y += u.block(&format!("{name} isn't installed for this Windows user."), x, y, iw, 15.0, true, t.ink) + 6.0;
-            u.block("Get it from Microsoft Store with the account that owns it, then come back.", x, y, iw, 15.0, false, t.soft);
+            u.block("Get it from Microsoft Store with the account that owns it, or choose a version above.", x, y, iw, 15.0, false, t.soft);
             let half = (iw - 8.0) / 2.0;
             if u.button("bedrock again", r(x, foot, half, 48.0), Kind::Quiet, None, "Look again", "", true) {
                 self.look_for_bedrock();
@@ -87,11 +132,15 @@ impl App {
             }
             return;
         };
-        y += u.block(&format!("{name} {} is installed.", game.version), x, y, iw, 15.0, true, t.ink) + 6.0;
-        u.block("Its worlds and packs belong to the game itself, so there is one instance for the release and one for the Preview.", x, y, iw, 15.0, false, t.soft);
-        let have = self.store.instances.iter().find(|i| i.loader == Loader::Bedrock && preview(i) == p).map(|i| i.id.clone());
+        y += u.block(&format!("{name} {} is installed.", shown(&game.version)), x, y, iw, 15.0, true, t.ink) + 6.0;
+        u.block("Its worlds and packs belong to the game itself, so every Bedrock instance sees the same ones.", x, y, iw, 15.0, false, t.soft);
+        self.bedrock_create_button(u, r(x, foot, iw, 48.0), "");
+    }
+    fn bedrock_create_button(&mut self, u: &mut Ui, b: Rect, wanted: &str) {
+        let p = self.bedrock.preview;
+        let have = self.store.instances.iter().find(|i| i.loader == Loader::Bedrock && preview(i) == p && i.loader_version.as_deref().unwrap_or("") == wanted).map(|i| i.id.clone());
         let words = if have.is_some() { "Go to your Bedrock instance" } else if p { "Create Bedrock Preview" } else { "Create Bedrock" };
-        if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, words, "", true) {
+        if u.button("create", b, Kind::Primary, None, words, "", true) {
             match have {
                 Some(i) => {
                     self.sheet = None;
@@ -104,13 +153,14 @@ impl App {
     fn create_bedrock(&mut self) {
         let p = self.bedrock.preview;
         let typed = self.name.text.trim().to_string();
-        let name = if !typed.is_empty() { typed } else if p { "Bedrock Preview".into() } else { "Bedrock".into() };
+        let name = if typed.is_empty() { named(p, &self.bedrock.wanted) } else { typed };
+        let wanted = Some(self.bedrock.wanted.clone()).filter(|w| !w.is_empty());
         let biome = self.free_biome();
         match self.store.create(&name, if p { "Preview" } else { "Release" }, Loader::Bedrock) {
             Ok(i) => {
                 self.sheet = None;
                 self.select(&i.id);
-                self.record(|i| i.biome = biome);
+                self.record(|i| (i.biome, i.loader_version) = (biome, wanted));
             }
             Err(e) => self.say(e),
         }
@@ -127,11 +177,51 @@ impl App {
             self.say("That one is for Java Edition. Choose a Java instance, then join.");
         } else if self.bedrock_busy() {
             self.say("Overgrove is working on Bedrock's files. Play when it is done.");
+        } else if let Some(wanted) = self.store.instances.iter().find(|i| i.id == id).and_then(|i| i.loader_version.clone()) {
+            self.put_bedrock_in(id, wanted, join.clone());
         } else {
             self.start_confirmed(id, join.clone(), false);
             self.playing_as.clear();
         }
         true
+    }
+    /// Makes sure Windows has the version an instance wants, then plays. The worlds are backed up before anything changes.
+    fn put_bedrock_in(&mut self, id: &str, wanted: String, join: Option<String>) {
+        let Some(p) = self.store.instances.iter().find(|i| i.id == id).map(preview) else { return };
+        let (root, of) = (self.store.root.clone(), id.to_string());
+        self.job(&format!("bedrock version {id}"), &format!("Getting Bedrock {wanted} ready"), move |tick| {
+            if installed().iter().any(|g| g.preview == p && g.is(&wanted)) {
+                return Ok(());
+            }
+            let game = Bedrock::open(p);
+            game.free()?;
+            let v = overgrove_core::bedrock::versions(&root)?.into_iter().find(|v| v.preview == p && v.name == wanted).ok_or_else(|| format!("Bedrock {wanted} isn't on Microsoft's servers any more. Choose another version in the instance's options."))?;
+            let package = download(&root, &v, &|need| {
+                let free = win::free_space(&root);
+                if free < need { Err(format!("Bedrock {wanted} needs {} of free space while it installs, and there is {}.", megabytes(need), megabytes(free))) } else { Ok(()) }
+            }, tick)?;
+            game.free()?;
+            for w in game.worlds() {
+                if !tick(&format!("Backing up {}", w.name), 0.0) {
+                    return Err(crate::net::CANCELLED.into());
+                }
+                let dir = backups(&root, p).join(&w.id);
+                back_up(&w.dir, &super::timeline::free_name(&dir, &super::timeline::stamp()), &|_, _| tick(&format!("Backing up {}", w.name), 0.0))?;
+                let _ = fs::write(dir.join("levelname.txt"), &w.name);
+            }
+            if !tick("Windows is installing it. This can take some minutes", 0.0) {
+                return Err(crate::net::CANCELLED.into());
+            }
+            let done = put_in(&package, &v);
+            // Kept after a failure, so trying again doesn't download it again.
+            if done.is_ok() {
+                let _ = fs::remove_file(&package);
+            }
+            done
+        }, move |a, ()| {
+            a.start_confirmed(&of, join, false);
+            a.playing_as.clear();
+        });
     }
     fn bedrock_busy(&self) -> bool {
         self.bedrock.changing || self.jobs.list.iter().any(|j| j.key.starts_with("bedrock "))
@@ -408,8 +498,8 @@ impl App {
             if u.button(&key, r(x, b.y + 12.0, bw, 42.0), Kind::Quiet, None, "Back up", "", !self.busy(&key)) {
                 self.back_up_bedrock(&key, w, i);
             }
-            // The Preview's own link isn't documented.
-            if !preview(i) {
+            // The Preview's own link isn't documented, and a link opens the game the way that updates it.
+            if !preview(i) && i.loader_version.is_none() {
                 let pw = u.button_width("Play", false, false);
                 x -= pw + 8.0;
                 if u.button(&format!("bedrock play {}", w.id), r(x, b.y + 12.0, pw, 42.0), Kind::Quiet, None, "Play", "Go straight into this world", true) {
@@ -470,7 +560,34 @@ impl App {
             });
         }
         y += 86.0;
-        y += u.block("Worlds and packs belong to the game itself. Microsoft Store updates it, and everything else is in the game's own settings.", x, y, iw, 14.0, false, t.soft) + 16.0;
+        if self.bedrock.versions.is_none() && !std::mem::replace(&mut self.bedrock.asked, true) {
+            self.ask_bedrock_versions();
+        }
+        u.text("Minecraft version", x, y, iw, 13.0, false, t.soft);
+        let now = i.loader_version.clone().unwrap_or_default();
+        if let Some(v) = self.bedrock_version(u, "option bedrock version", r(x, y + 22.0, half, 44.0), preview(i), &now) {
+            if !self.in_use(&i.id) {
+                let names = [&now, &v].map(|v| named(preview(i), v));
+                // A name nobody chose follows the version.
+                let ours = i.name == names[0];
+                if ours {
+                    self.manage.name.set(&names[1]);
+                }
+                self.record(|i| {
+                    i.loader_version = Some(v).filter(|v| !v.is_empty());
+                    if ours {
+                        i.name = names[1].clone();
+                    }
+                });
+            }
+        }
+        y += 82.0;
+        let words = if now.is_empty() {
+            "Microsoft Store keeps this one up to date. Worlds and packs belong to the game itself, so every Bedrock instance sees the same ones."
+        } else {
+            "Play puts this version in when another one is there, after backing up your worlds. Older versions can't open worlds from newer ones. Switch off app updates in Microsoft Store, or it puts the newest one back."
+        };
+        y += u.block(words, x, y, iw, 14.0, false, t.soft) + 16.0;
         let mut bx = x;
         for (key, label, icon) in [("option desk", "Desktop shortcut", "play"), ("option store", "Microsoft Store page", "import"), ("option delete", "Delete", "trash")] {
             let bw = u.button_width(label, true, false);
@@ -525,6 +642,7 @@ impl App {
                 self.loader = Loader::Bedrock;
             }
             "preview" => self.bedrock.preview = b != "off",
+            "version" => self.bedrock.wanted = b.into(),
             "create" => self.create_bedrock(),
             "add" => self.bedrock_add(b.into()),
             "await" => self.await_add_on(b.into()),
@@ -544,6 +662,9 @@ impl App {
     }
 }
 
+fn named(preview: bool, version: &str) -> String {
+    format!("{} {version}", if preview { "Bedrock Preview" } else { "Bedrock" }).trim_end().into()
+}
 /// Which entries of the search box make sense for Bedrock: its two tabs, its name and its group.
 pub(super) fn has_tab(t: Tab) -> bool {
     matches!(t, Tab::Content | Tab::Worlds)

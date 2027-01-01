@@ -79,11 +79,16 @@ impl Mesh {
     }
     /// A box in 1/16ths of a block.
     pub(crate) fn cuboid(&mut self, at: P, a: P, b: P, layer: u16, side: [u8; 4], top: [u8; 4]) {
+        self.boxed(at, a, b, (layer, side), (layer, top));
+    }
+    /// The same with one picture around it and another on its top and bottom.
+    pub(crate) fn boxed(&mut self, at: P, a: P, b: P, side: (u16, [u8; 4]), top: (u16, [u8; 4])) {
         for (fi, f) in FACES.iter().enumerate() {
             let p = f.1.map(|c| {
                 add(at, [0, 1, 2].map(|k| (if c[k] == 1 { b[k] } else { a[k] }) / 16.0))
             });
-            self.quad(p, fi, layer, if fi < 2 { top } else { side }, FULL, [1.0; 2]);
+            let (layer, uv) = if fi < 2 { top } else { side };
+            self.quad(p, fi, layer, uv, FULL, [1.0; 2]);
         }
     }
     pub fn block(layer: u16) -> Mesh {
@@ -231,10 +236,11 @@ fn noise(x: f32, z: f32, seed: i32) -> f32 {
     (a + (b - a) * fx) * (1.0 - fz) + (c + (d - c) * fx) * fz
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
     Cube,
     Leaves,
+    Glass,
     Cross,
     Flat,
     Water,
@@ -260,7 +266,8 @@ const N: i32 = 2 * R + 1;
 struct World {
     cells: Vec<u8>,
     types: Vec<Block>,
-    ids: HashMap<String, u8>,
+    /// By picture and shape: a chest wears the planks' picture, and a layer of snow the block's.
+    ids: HashMap<(String, Kind), u8>,
     falls: Vec<[i32; 4]>,
 }
 fn index(x: i32, y: i32, z: i32) -> Option<usize> {
@@ -278,14 +285,14 @@ impl World {
         w
     }
     fn id(&mut self, name: &str, kind: Kind, top: &str, bottom: &str) -> u8 {
-        if let Some(i) = self.ids.get(name) {
+        if let Some(i) = self.ids.get(&(name.to_string(), kind)) {
             return *i;
         }
         let i = self.types.len() as u8;
         let top = if top.is_empty() { name } else { top };
         let bottom = if bottom.is_empty() { top } else { bottom };
         self.types.push(Block { kind, top: top.into(), side: name.into(), bottom: bottom.into() });
-        self.ids.insert(name.into(), i);
+        self.ids.insert((name.into(), kind), i);
         i
     }
     fn cube(&mut self, name: &str) -> u8 {
@@ -313,6 +320,20 @@ impl World {
     }
     fn shades(&self, x: i32, y: i32, z: i32) -> bool {
         matches!(self.kind(x, y, z), Some(Kind::Cube | Kind::Leaves))
+    }
+    /// How far a plant stands from the middle of its block: a little to one side, but never into a neighbour.
+    fn lean(&self, x: i32, y: i32, z: i32) -> [f32; 2] {
+        let free = |dx: i32, dz: i32| matches!(self.kind(x + dx, y, z + dz), None | Some(Kind::Cross | Kind::Flat));
+        const ROOM: f32 = 0.045;
+        let mut at = [(hash(x, 1, z) - 0.5) * 0.3, (hash(z, 2, x) - 0.5) * 0.3];
+        let [dx, dz] = at.map(|v| v.signum() as i32);
+        let corner = free(dx, dz);
+        for (k, free) in [free(dx, 0) && corner, free(0, dz) && corner].into_iter().enumerate() {
+            if !free {
+                at[k] = at[k].clamp(-ROOM, ROOM);
+            }
+        }
+        at
     }
     /// First free cell above the ground.
     fn floor(&self, x: i32, z: i32) -> i32 {
@@ -541,6 +562,10 @@ fn generate(name: &str) -> World {
         let cut = w.id("cut_sandstone", Cube, "sandstone_top", "");
         for x in -2i32..=2 {
             for z in -2i32..=2 {
+                // Hills and bushes that were here before it.
+                for y in f..f + 6 {
+                    w.set(cx + x, y, cz + z, 0);
+                }
                 for y in -2..f {
                     w.set(cx + x, y, cz + z, slab);
                 }
@@ -694,6 +719,16 @@ pub struct IslandFile {
     pub edits: Vec<IslandEdit>,
 }
 
+/// Plants and torches: two crossed pictures.
+pub(crate) fn cross(b: &str) -> bool {
+    ["_sapling", "_tulip", "_fungus", "_dry_grass", "_eyeblossom"].iter().any(|s| b.ends_with(s))
+        || matches!(b, "poppy" | "dandelion" | "golden_dandelion" | "allium" | "azure_bluet" | "blue_orchid" | "cornflower" | "oxeye_daisy" | "lily_of_the_valley" | "wither_rose" | "torchflower" | "cactus_flower" | "red_shrub" | "torch" | "soul_torch" | "copper_torch" | "redstone_torch" | "red_mushroom" | "brown_mushroom" | "dead_bush" | "fern" | "short_grass" | "sugar_cane")
+}
+/// Whole blocks with holes in their picture: what is behind them has to be there.
+pub(crate) fn see_through(b: &str) -> bool {
+    b.contains("glass") || b.ends_with("_bars") || b.ends_with("_grate") || matches!(b, "spawner" | "scaffolding")
+}
+
 fn palette_block(w: &mut World, block: &str) -> u8 {
     use Kind::*;
     match block {
@@ -744,33 +779,10 @@ fn palette_block(w: &mut World, block: &str) -> u8 {
             };
             w.id(tinted, Leaves, "", "")
         }
-        b if b.ends_with("_sapling")
-            || b.ends_with("_tulip")
-            || matches!(
-                b,
-                "poppy"
-                    | "dandelion"
-                    | "allium"
-                    | "blue_orchid"
-                    | "cornflower"
-                    | "oxeye_daisy"
-                    | "lily_of_the_valley"
-                    | "wither_rose"
-                    | "torch"
-                    | "soul_torch"
-                    | "redstone_torch"
-                    | "red_mushroom"
-                    | "brown_mushroom"
-                    | "dead_bush"
-                    | "fern"
-                    | "short_grass"
-                    | "sugar_cane"
-                    | "crimson_fungus"
-                    | "warped_fungus"
-            ) =>
-        {
+        b if cross(b) => {
             w.id(b, Cross, "", "")
         }
+        b if see_through(b) => w.id(b, Glass, "", ""),
         other => w.cube(other),
     }
 }
@@ -829,7 +841,8 @@ pub fn raycast_island_with_block(biome: &str, edits: &[IslandEdit], replace: boo
         if x.abs() <= R && z.abs() <= R && (LOW..=HIGH).contains(&y) {
             let id = w.at(x, y, z);
             if id != 0 {
-                let name = clean_picked_block(&w.types[id as usize].side);
+                let t = &w.types[id as usize];
+                let name = if t.kind == Kind::Chest { "chest".into() } else { clean_picked_block(&t.side) };
                 return Some(([x, y, z], prev, name));
             }
         }
@@ -898,17 +911,22 @@ pub struct Island {
 }
 /// How high an animal stands on each block, where it can.
 #[derive(Default)]
-pub struct Ground(Vec<Option<i8>>);
+pub struct Ground(Vec<Option<i8>>, Vec<bool>);
 impl Ground {
     pub fn at(&self, [x, z]: [i32; 2]) -> Option<i32> {
         (x.abs() <= R && z.abs() <= R).then(|| self.0[((z + R) * N + x + R) as usize]).flatten().map(i32::from)
     }
+    /// Whether no plant grows there.
+    pub fn bare(&self, [x, z]: [i32; 2]) -> bool {
+        x.abs() <= R && z.abs() <= R && self.1.get(((z + R) * N + x + R) as usize) == Some(&true)
+    }
     fn of(w: &World) -> Ground {
         let open = |x, y, z| matches!(w.kind(x, y, z), None | Some(Kind::Cross | Kind::Flat));
-        Ground((-R..=R).flat_map(|z| (-R..=R).map(move |x| (x, z))).map(|(x, z)| {
+        let (high, bare) = (-R..=R).flat_map(|z| (-R..=R).map(move |x| (x, z))).map(|(x, z)| {
             let y = w.floor(x, z);
-            (y > LOW && open(x, y, z) && open(x, y + 1, z)).then_some(y as i8)
-        }).collect())
+            ((y > LOW && open(x, y, z) && open(x, y + 1, z)).then_some(y as i8), w.kind(x, y, z).is_none())
+        }).unzip();
+        Ground(high, bare)
     }
 }
 
@@ -967,15 +985,14 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles
     // Long ribbons of water that fade out as they fall.
     for [x, z, dx, dz] in &w.falls {
         out.falls.centre = [*x as f32 + 0.5, -0.5, *z as f32 + 0.5];
-        let (cx, cz) = (*x as f32 + 0.5 + *dx as f32 * 0.56, *z as f32 + 0.5 + *dz as f32 * 0.56);
+        let (cx, cz) = (*x as f32 + 0.5 + *dx as f32 * 0.5, *z as f32 + 0.5 + *dz as f32 * 0.5);
         let (sx, sz) = (*dz as f32 * 0.5, *dx as f32 * -0.5);
         let normal = FACES.iter().position(|f| f.0 == [*dx, 0, *dz]).unwrap_or(2);
         const LEN: i32 = 26;
         for i in (0..LEN).step_by(2) {
-            let y = -0.1 - i as f32;
+            let y = -0.125 - i as f32;
             let (a0, a1) = (1.0 - (i + 2) as f32 / LEN as f32, 1.0 - i as f32 / LEN as f32);
-            let (w0, w1) = (1.0 + (i + 2) as f32 * 0.012, 1.0 + i as f32 * 0.012);
-            let p = [[cx - sx * w0, y - 2.0, cz - sz * w0], [cx + sx * w0, y - 2.0, cz + sz * w0], [cx + sx * w1, y, cz + sz * w1], [cx - sx * w1, y, cz - sz * w1]];
+            let p = [[cx - sx, y - 2.0, cz - sz], [cx + sx, y - 2.0, cz + sz], [cx + sx, y, cz + sz], [cx - sx, y, cz - sz]];
             out.falls.quad(p, normal, 0, ALL, FULL, [a0 * 0.85, a1 * 0.85]);
         }
     }
@@ -994,17 +1011,20 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles
                 let m = &mut out.land;
                 match b.kind {
                     Kind::Water => {
+                        // Full height under more water or a block, or a gap shows between them.
+                        let high = if matches!(w.kind(x, y + 1, z), Some(Kind::Water | Kind::Cube)) { 1.0 } else { 0.875 };
                         for (fi, f) in FACES.iter().enumerate() {
                             let nb = w.kind(x + f.0[0], y + f.0[1], z + f.0[2]);
-                            if fi == 1 || matches!(nb, Some(Kind::Water | Kind::Cube)) || (nb.is_some() && fi != 0) {
+                            if fi == 1 || matches!(nb, Some(Kind::Water | Kind::Cube)) || (nb.is_some() && fi != 0) || (y == -1 && w.falls.contains(&[x, z, f.0[0], f.0[2]])) {
                                 continue;
                             }
-                            let p = f.1.map(|c| add(o, [c[0] as f32, if c[1] == 1 { 0.875 } else { 0.0 }, c[2] as f32]));
+                            let p = f.1.map(|c| add(o, [c[0] as f32, if c[1] == 1 { high } else { 0.0 }, c[2] as f32]));
                             out.water.quad(p, fi, 0, ALL, FULL, [1.0; 2]);
                         }
                     }
                     Kind::Cross => {
-                        let c = add(o, [0.5 + (hash(x, 1, z) - 0.5) * 0.3, 0.0, 0.5 + (hash(z, 2, x) - 0.5) * 0.3]);
+                        let [lx, lz] = w.lean(x, y, z);
+                        let c = add(o, [0.5 + lx, 0.0, 0.5 + lz]);
                         for s in [1.0, -1.0] {
                             let (d, e) = ([0.45, 0.0, 0.45 * s], [-0.45, 0.0, -0.45 * s]);
                             let up = [0.0, 1.0, 0.0];
@@ -1022,10 +1042,10 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles
                     }
                     Kind::Post => m.cuboid(o, [6.0, 0.0, 6.0], [10.0, 16.0, 10.0], tile(id, 0), [6, 0, 4, 16], [6, 6, 4, 4]),
                     Kind::Campfire => {
-                        m.cuboid(o, [1.0, 0.0, 1.0], [15.0, 4.0, 5.0], tile(id, 2), [0, 0, 14, 4], [0, 0, 14, 4]);
-                        m.cuboid(o, [1.0, 0.0, 11.0], [15.0, 4.0, 15.0], tile(id, 2), [0, 0, 14, 4], [0, 0, 14, 4]);
-                        m.cuboid(o, [1.0, 3.0, 1.0], [5.0, 7.0, 15.0], tile(id, 2), [0, 0, 4, 4], [0, 0, 4, 14]);
-                        m.cuboid(o, [11.0, 3.0, 1.0], [15.0, 7.0, 15.0], tile(id, 2), [0, 0, 4, 4], [0, 0, 4, 14]);
+                        m.cuboid(o, [0.0, 0.0, 1.0], [16.0, 4.0, 5.0], tile(id, 2), [0, 0, 16, 4], [0, 0, 16, 4]);
+                        m.cuboid(o, [0.0, 0.0, 11.0], [16.0, 4.0, 15.0], tile(id, 2), [0, 0, 16, 4], [0, 0, 16, 4]);
+                        m.cuboid(o, [1.0, 3.0, 0.0], [5.0, 7.0, 16.0], tile(id, 2), [0, 0, 4, 4], [0, 0, 4, 16]);
+                        m.cuboid(o, [11.0, 3.0, 0.0], [15.0, 7.0, 16.0], tile(id, 2), [0, 0, 4, 4], [0, 0, 4, 16]);
                         let c = add(o, [0.5, 0.25, 0.5]);
                         for s in [1.0, -1.0] {
                             let (d, e) = ([0.38, 0.0, 0.38 * s], [-0.38, 0.0, -0.38 * s]);
@@ -1040,14 +1060,19 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles
                     Kind::Pot => {
                         m.cuboid(o, [5.0, 0.0, 5.0], [11.0, 6.0, 11.0], tile(id, 2), [5, 10, 6, 6], [5, 5, 6, 6]);
                     }
-                    Kind::Cube | Kind::Leaves | Kind::Cactus => {
+                    Kind::Cube | Kind::Leaves | Kind::Glass | Kind::Cactus => {
                         for (fi, f) in FACES.iter().enumerate() {
                             let n = [x + f.0[0], y + f.0[1], z + f.0[2]];
-                            if w.solid(n[0], n[1], n[2]) || (b.kind == Kind::Cactus && fi < 2 && w.at(n[0], n[1], n[2]) == id) {
+                            let (nb, same) = (w.kind(n[0], n[1], n[2]), w.at(n[0], n[1], n[2]) == id);
+                            // A cactus stands in from its block's sides, so a wall beside it hides nothing.
+                            let snowed = fi == 0 && nb == Some(Kind::Flat) && w.types[w.at(n[0], n[1], n[2]) as usize].side == "snow";
+                            let hidden = snowed || if b.kind == Kind::Cactus { fi < 2 && (same || nb == Some(Kind::Cube)) } else { nb == Some(Kind::Cube) || (same && b.kind == Kind::Glass) };
+                            if hidden {
                                 continue;
                             }
                             // Leaves against leaves: the inner faces cost as much as the rest and barely show.
-                            if b.kind == Kind::Leaves && fi % 2 == 1 && w.at(n[0], n[1], n[2]) == id {
+                            // Two different kinds would flicker through each other.
+                            if matches!(b.kind, Kind::Leaves | Kind::Glass) && fi % 2 == 1 && matches!(nb, Some(Kind::Leaves | Kind::Glass)) {
                                 continue;
                             }
                             let mut light = FULL;
@@ -1126,6 +1151,77 @@ pub fn decode_share_code(code: &str) -> Result<IslandFile, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Upright or level surfaces that lie in the same place, which flicker through each other on screen.
+    fn shared(m: &Mesh) -> Vec<([i16; 3], [i16; 3])> {
+        let mut planes: HashMap<(usize, i16), Vec<([i16; 3], [i16; 3], u8)>> = HashMap::new();
+        for q in m.v.chunks(4) {
+            let low = [0, 1, 2].map(|k| q.iter().map(|v| v.pos[k]).min().unwrap());
+            let high = [0, 1, 2].map(|k| q.iter().map(|v| v.pos[k]).max().unwrap());
+            if let Some(k) = (0..3).find(|&k| low[k] == high[k]) {
+                planes.entry((k, low[k])).or_default().push((low, high, q[0].normal));
+            }
+        }
+        let mut out = vec![];
+        for ((k, _), all) in planes {
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    // Two boxes that touch hide where they do; whole blocks with holes, or the same side twice, don't.
+                    let whole = |q: &([i16; 3], [i16; 3], u8)| (0..3).filter(|&n| n != k).all(|n| q.1[n] - q.0[n] == 256);
+                    if (a.2 == b.2 || (whole(a) && whole(b))) && (0..3).filter(|&n| n != k).all(|n| a.0[n].max(b.0[n]) < a.1[n].min(b.1[n])) {
+                        out.push((a.0.map(|v| v / 16), b.0.map(|v| v / 16)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn surfaces_never_share_a_place() {
+        let mut bad = vec![];
+        for name in ["forest", "cherry", "desert", "reef", "deep", "snow"] {
+            let i = island(name, &mut Tiles::default());
+            for (part, m) in [("land", &i.land), ("water", &i.water), ("falls", &i.falls)] {
+                let s = shared(m);
+                if !s.is_empty() {
+                    bad.push(format!("{name} {part}: {} {:?}", s.len(), &s[..s.len().min(6)]));
+                }
+            }
+        }
+        // Everything that isn't a plain cube, side by side and on top of each other.
+        let odd = ["oak_leaves", "birch_leaves", "glass", "white_stained_glass", "chest", "oak_planks", "cactus", "campfire", "lantern", "water", "short_grass", "flower_pot"];
+        let edits: Vec<IslandEdit> = (0..1728).map(|n| IslandEdit { x: n % 12, y: n / 144, z: n / 12 % 12, block: odd[(n * 7 + n / 12 * 5 + n / 144 * 3) as usize % 12].into() }).collect();
+        let i = island_with_edits("", &edits, true, &mut Tiles::default());
+        for (part, s) in [("mix", shared(&i.land)), ("mix water", shared(&i.water)), ("room", shared(&room(&mut Tiles::default())))] {
+            if !s.is_empty() {
+                bad.push(format!("{part}: {} {:?}", s.len(), &s[..s.len().min(12)]));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn blocks_keep_their_shape_and_plants_their_distance() {
+        // A chest and a layer of snow wear the same pictures as planks and the snow block.
+        let mut w = World::empty();
+        assert_ne!(palette_block(&mut w, "chest"), palette_block(&mut w, "oak_planks"));
+        assert_ne!(w.id("snow", Kind::Flat, "", ""), palette_block(&mut w, "snow"));
+        for name in ["forest", "cherry", "desert", "reef", "snow"] {
+            let w = generate(name);
+            for (x, z) in (-R..=R).flat_map(|x| (-R..=R).map(move |z| (x, z))) {
+                for y in LOW..=HIGH {
+                    if w.kind(x, y, z) == Some(Kind::Cross) {
+                        let l = w.lean(x, y, z).map(|v| v + 0.5);
+                        for (px, pz) in [(-0.45, -0.45), (-0.45, 0.45), (0.45, -0.45), (0.45, 0.45)] {
+                            let (qx, qz) = (x + (l[0] + px).floor() as i32, z + (l[1] + pz).floor() as i32);
+                            assert!((qx, qz) == (x, z) || !w.shades(qx, y, qz), "{name}: a plant at {x} {y} {z} grows into {qx} {qz}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn island_file_roundtrip_and_raycast() {

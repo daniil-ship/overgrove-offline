@@ -77,12 +77,19 @@ pub(crate) fn sha1_of(path: &Path) -> Option<String> {
 
 /// Read in pieces: a game download is too big to hold in memory.
 pub(crate) fn sha256_of(path: &Path) -> Option<String> {
+    digest(path, windows::Win32::Security::Cryptography::BCRYPT_SHA256_ALG_HANDLE, 32)
+}
+/// Only finds damage; it is no proof of where a file came from.
+pub(crate) fn md5_of(path: &Path) -> Option<String> {
+    digest(path, windows::Win32::Security::Cryptography::BCRYPT_MD5_ALG_HANDLE, 16)
+}
+fn digest(path: &Path, kind: windows::Win32::Security::Cryptography::BCRYPT_ALG_HANDLE, len: usize) -> Option<String> {
     use windows::Win32::Security::Cryptography::*;
     let mut f = fs::File::open(path).ok()?;
-    let (mut hash, mut out) = (BCRYPT_HASH_HANDLE::default(), [0u8; 32]);
+    let (mut hash, mut out) = (BCRYPT_HASH_HANDLE::default(), vec![0u8; len]);
     let mut buf = vec![0; 64 * 1024];
     unsafe {
-        BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash, None, None, 0).ok().ok()?;
+        BCryptCreateHash(kind, &mut hash, None, None, 0).ok().ok()?;
         let done = loop {
             match f.read(&mut buf) {
                 Ok(0) => break BCryptFinishHash(hash, &mut out, 0).is_ok(),
@@ -236,6 +243,11 @@ fn attempt(job: &Job, cancel: &AtomicBool, got: &mut u64, on_bytes: &dyn Fn(i64)
     result
 }
 
+/// How big a file on a server is.
+pub(crate) fn size(url: &str) -> Result<u64, String> {
+    let res = AGENT.head(url).call().map_err(|e| format!("Couldn't reach Microsoft's servers. Check your internet connection and try again. ({e})"))?;
+    res.headers().get("Content-Length").and_then(|v| v.to_str().ok()?.parse().ok()).filter(|n| *n > 0).ok_or_else(|| "Microsoft's server didn't say how big that version is. Try again later.".into())
+}
 pub(crate) fn download(job: &Job, cancel: &AtomicBool, on_bytes: &dyn Fn(i64)) -> Result<(), String> {
     let mut tries = 1;
     loop {
@@ -255,6 +267,98 @@ pub(crate) fn download(job: &Job, cancel: &AtomicBool, on_bytes: &dyn Fn(i64)) -
             }
         }
     }
+}
+
+/// One very big file over several connections, in pieces. A list beside it says which pieces are there,
+/// so a later try goes on with the rest. The caller checks the whole.
+pub(crate) fn download_wide(job: &Job, piece: u64, cancel: &AtomicBool, on_bytes: &(dyn Fn(i64) + Sync)) -> Result<(), String> {
+    use std::os::windows::fs::{FileExt, OpenOptionsExt};
+    let (part, list) = (job.path.with_extension("part"), job.path.with_extension("pieces"));
+    if let Some(dir) = job.path.parent() {
+        fs::create_dir_all(dir).map_err(|e| disk(dir, e))?;
+    }
+    // Nobody else writes it meanwhile.
+    let out = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(&part).map_err(|e| disk(&part, e))?;
+    let begun = out.metadata().is_ok_and(|m| m.len() == job.size);
+    let known = fs::read_to_string(&list).ok().filter(|_| begun).unwrap_or_default();
+    let mut lines = known.lines();
+    let have: HashSet<u64> = if lines.next() == Some(&piece.to_string()) { lines.filter_map(|l| l.parse().ok()).collect() } else { HashSet::new() };
+    out.set_len(job.size).map_err(|e| disk(&part, e))?;
+    if have.is_empty() {
+        fs::write(&list, format!("{piece}\n")).map_err(|e| disk(&list, e))?;
+    }
+    let noted = Mutex::new(fs::OpenOptions::new().append(true).open(&list).map_err(|e| disk(&list, e))?);
+    let (next, failed) = (AtomicU64::new(0), Mutex::new(None::<String>));
+    let fetch = |n: u64| -> Result<(), String> {
+        let (from, to) = (n * piece, ((n + 1) * piece).min(job.size));
+        if have.contains(&n) {
+            on_bytes((to - from) as i64);
+            return Ok(());
+        }
+        let (mut at, mut tries) = (from, 1);
+        let mut buf = vec![0; 64 * 1024];
+        while at < to {
+            let _slot = Slot::take(cancel).ok_or(CANCELLED)?;
+            let lost = |e: String| format!("The download broke off. Check your internet connection, then try again: it goes on where it stopped. ({e})");
+            let got = (|| -> Result<(), (String, bool)> {
+                let res = AGENT.get(&job.url).header("Range", format!("bytes={at}-{}", to - 1)).call().map_err(|e| (lost(e.to_string()), true))?;
+                if res.status().as_u16() != 206 {
+                    return Err(("Microsoft's server didn't send the part that was asked for. Try again later.".into(), false));
+                }
+                let mut body = res.into_body().into_reader().take(to - at);
+                loop {
+                    if cancel.load(Relaxed) || lock(&failed).is_some() {
+                        return Err((CANCELLED.into(), false));
+                    }
+                    let got = body.read(&mut buf).map_err(|e| (lost(e.to_string()), true))?;
+                    if got == 0 {
+                        return if at == to { Ok(()) } else { Err((lost("it ended early".into()), true)) };
+                    }
+                    let mut put = 0;
+                    while put < got {
+                        put += out.seek_write(&buf[put..got], at + put as u64).map_err(|e| (disk(&part, e), false))?;
+                    }
+                    at += got as u64;
+                    on_bytes(got as i64);
+                }
+            })();
+            if let Err((e, again)) = got {
+                if !again || tries == TRIES {
+                    return Err(e);
+                }
+                thread::sleep(Duration::from_millis(300 << tries));
+                tries += 1;
+            }
+        }
+        // Written for good before it counts as there.
+        out.sync_data().map_err(|e| disk(&part, e))?;
+        writeln!(lock(&noted), "{n}").map_err(|e| disk(&list, e))
+    };
+    thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Relaxed);
+                    if n * piece >= job.size || cancel.load(Relaxed) || lock(&failed).is_some() {
+                        break;
+                    }
+                    if let Err(e) = fetch(n) {
+                        lock(&failed).get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    if cancel.load(Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    if let Some(e) = lock(&failed).take() {
+        return Err(e);
+    }
+    drop((out, noted));
+    fs::rename(&part, &job.path).map_err(|e| disk(&job.path, e))?;
+    let _ = fs::remove_file(&list);
+    Ok(())
 }
 
 /// Downloads every job on a small pool; the first real failure stops the rest.
@@ -390,6 +494,46 @@ pub(crate) fn cached(url: &str, path: &Path, sha1: Option<&str>) -> Result<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wide_download_fetches_each_piece_and_only_what_is_missing() {
+        use std::io::BufRead;
+        let body: Vec<u8> = (0..1_050_000u32).map(|n| (n % 251) as u8).collect();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/wide", server.local_addr().unwrap());
+        let (sent, asked) = (body.clone(), std::sync::Arc::new(Mutex::new(vec![])));
+        let heard = asked.clone();
+        thread::spawn(move || {
+            for c in server.incoming() {
+                let mut c = c.unwrap();
+                let lines: Vec<String> = std::io::BufReader::new(&c).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let range = lines.iter().find_map(|l| Some(l.to_ascii_lowercase().strip_prefix("range: bytes=")?.to_string())).unwrap();
+                let (a, b) = range.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
+                heard.lock().unwrap().push(a);
+                write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {a}-{b}/{}\r\nConnection: close\r\n\r\n", b + 1 - a, sent.len()).unwrap();
+                let _ = c.write_all(&sent[a..=b]);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("overgrove-wide-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Two of the eleven pieces came the last time.
+        let mut half = vec![0; body.len()];
+        half[..200_000].copy_from_slice(&body[..200_000]);
+        fs::write(dir.join("game.part"), half).unwrap();
+        fs::write(dir.join("game.pieces"), "100000\n0\n1\n").unwrap();
+        let job = Job { url, path: dir.join("game.msixvc"), sha1: None, size: body.len() as u64 };
+        let total = std::sync::atomic::AtomicI64::new(0);
+        download_wide(&job, 100_000, &AtomicBool::new(false), &|n| {
+            total.fetch_add(n, Relaxed);
+        }).unwrap();
+        assert!(fs::read(&job.path).unwrap() == body);
+        assert_eq!(total.load(Relaxed), body.len() as i64);
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, (2..11).map(|n| n * 100_000).collect::<Vec<_>>());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// A server of one file that breaks off the first answer in the middle, then honours Range.
     #[test]

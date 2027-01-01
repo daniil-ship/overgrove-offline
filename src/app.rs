@@ -255,8 +255,9 @@ fn thousands(n: u32) -> String {
     s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
 }
 fn describe(i: &Instance) -> String {
-    if i.loader == Loader::Bedrock && i.version == "Release" {
-        return "Bedrock".into();
+    if i.loader == Loader::Bedrock {
+        let edition = if i.version == "Release" { "Bedrock" } else { "Bedrock Preview" };
+        return i.loader_version.as_ref().map_or(edition.into(), |v| format!("{edition} {v}"));
     }
     format!("{} {}", i.loader.label(), i.version)
 }

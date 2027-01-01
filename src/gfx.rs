@@ -36,6 +36,8 @@ struct Obj {
     uv: [f32; 4],
 }
 
+/// As many as `bits` in the shader.
+const BITS: usize = 48;
 struct Buf(ID3D11Buffer, u32);
 #[derive(Default)]
 struct Prizes {
@@ -70,7 +72,7 @@ const SHADERS: [&[u8]; 9] = [
     include_bytes!(concat!(env!("OUT_DIR"), "/psCloud.cso")),
     include_bytes!(concat!(env!("OUT_DIR"), "/psCard.cso")),
     include_bytes!(concat!(env!("OUT_DIR"), "/psSky.cso")),
-    &[],
+    include_bytes!(concat!(env!("OUT_DIR"), "/psBits.cso")),
 ];
 #[derive(Clone, Copy)]
 enum Ps {
@@ -82,17 +84,19 @@ enum Ps {
     Cloud,
     Card,
     Sky,
+    Bits,
 }
 
 pub struct Gfx {
     pub dev: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
     pub swap: IDXGISwapChain1,
-    vs: [Option<ID3D11VertexShader>; 3],
+    vs: [Option<ID3D11VertexShader>; 4],
     ps: Vec<Option<ID3D11PixelShader>>,
     layout: Option<ID3D11InputLayout>,
     frame: Option<ID3D11Buffer>,
     obj: Option<ID3D11Buffer>,
+    bits: Option<ID3D11Buffer>,
     quads: Option<ID3D11Buffer>,
     solid: Option<ID3D11RasterizerState>,
     slanted: Option<ID3D11RasterizerState>,
@@ -165,13 +169,13 @@ impl Gfx {
             let swap = factory.CreateSwapChainForHwnd(&dev, hwnd, &DXGI_SWAP_CHAIN_DESC1 { Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 2, Scaling: DXGI_SCALING_NONE, SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD, ..Default::default() }, None, None)?;
             factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
 
-            let mut vs = [None, None, None];
-            let vsb: [&[u8]; 3] = [include_bytes!(concat!(env!("OUT_DIR"), "/vsMain.cso")), include_bytes!(concat!(env!("OUT_DIR"), "/vsShadow.cso")), include_bytes!(concat!(env!("OUT_DIR"), "/vsSky.cso"))];
+            let mut vs = [None, None, None, None];
+            let vsb: [&[u8]; 4] = [include_bytes!(concat!(env!("OUT_DIR"), "/vsMain.cso")), include_bytes!(concat!(env!("OUT_DIR"), "/vsShadow.cso")), include_bytes!(concat!(env!("OUT_DIR"), "/vsSky.cso")), include_bytes!(concat!(env!("OUT_DIR"), "/vsBits.cso"))];
             for (v, b) in vs.iter_mut().zip(vsb) {
                 dev.CreateVertexShader(b, None, Some(v))?;
             }
             let mut ps = Vec::new();
-            for b in &SHADERS[..8] {
+            for b in SHADERS {
                 let mut p = None;
                 dev.CreatePixelShader(b, None, Some(&mut p))?;
                 ps.push(p);
@@ -240,7 +244,7 @@ impl Gfx {
             Ok(Gfx {
                 vs, ps, layout,
                 frame: constants(size_of::<Frame>())?,
-                obj: constants(size_of::<Obj>())?,
+                obj: constants(size_of::<Obj>())?, bits: constants(size_of::<[[[f32; 4]; 5]; BITS]>())?,
                 quads,
                 solid: raster(0, 0.0)?,
                 slanted: raster(40, 1.6)?,
@@ -375,6 +379,25 @@ impl Gfx {
         unsafe {
             self.ctx.IASetVertexBuffers(0, 1, Some(&Some(b.0.clone())), Some(&(size_of::<Vertex>() as u32)), Some(&0));
             self.ctx.DrawIndexed(b.1 / 4 * 6, 0, 0);
+        }
+    }
+    /// Small cubes, many at a time. Leaves the usual vertex shader in place.
+    fn scatter(&self, all: &[party::Bit]) {
+        unsafe {
+            self.ctx.VSSetShader(self.vs[3].as_ref(), None);
+            self.ctx.VSSetConstantBuffers(2, Some(&[self.bits.clone()]));
+            self.with(Ps::Bits);
+            self.ctx.IASetVertexBuffers(0, 1, Some(&Some(self.block.0.clone())), Some(&(size_of::<Vertex>() as u32)), Some(&0));
+            for some in all.chunks(BITS) {
+                let mut full = [[[0.0; 4]; 5]; BITS];
+                for (to, (world, tint)) in full.iter_mut().zip(some) {
+                    to[..4].copy_from_slice(&world.0);
+                    to[4] = *tint;
+                }
+                self.put(&self.bits, &full);
+                self.ctx.DrawIndexedInstanced(self.block.1 / 4 * 6, some.len() as u32, 0, 0, 0);
+            }
+            self.ctx.VSSetShader(self.vs[0].as_ref(), None);
         }
     }
     fn with(&self, p: Ps) {
@@ -765,10 +788,7 @@ impl Gfx {
                 if s.photo.is_some() || s.number && s.page == Page::Home {
                     self.draw(m, &Obj { world: turn(0.0, NUMBER.1, 0.0) * shift([NUMBER.0[0], NUMBER.0[1] + float, NUMBER.0[2]]), ..plain });
                 }
-                self.with(Ps::Cloud);
-                for (world, tint) in &bits {
-                    self.draw(&self.block, &Obj { world: *world, tint: *tint, ..plain });
-                }
+                self.scatter(&bits);
             }
 
             /* see-through things, far to near */
@@ -783,9 +803,7 @@ impl Gfx {
                 }
                 self.state(&self.read, Some(1));
             }
-            for (world, tint) in &sparks {
-                self.draw(&self.block, &Obj { world: *world, tint: *tint, ..plain });
-            }
+            self.scatter(&sparks);
             self.with(Ps::Water);
             if !s.wardrobe() {
                 for (b, ring) in &rings {

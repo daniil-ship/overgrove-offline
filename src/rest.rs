@@ -33,11 +33,14 @@ pub struct Scales {
     limit: f32,
     weighed: Instant,
     trimmed: Option<Instant>,
+    /// What was taken back within seconds of the last time.
+    need: f32,
 }
 const LIMIT: f32 = 20.0;
+const BUSY: f32 = 40.0;
 impl Scales {
     pub fn new() -> Scales {
-        Scales { limit: LIMIT, weighed: Instant::now(), trimmed: None }
+        Scales { limit: LIMIT, weighed: Instant::now(), trimmed: None, need: 0.0 }
     }
     /// Every so often while nothing is asked of us. `idle` as above.
     pub fn weigh(&mut self, idle: f32) {
@@ -48,12 +51,14 @@ impl Scales {
         let mb = win::footprint();
         match self.trimmed.map(|t| t.elapsed().as_secs_f32()) {
             // What a page takes back within seconds it needs: taking it away again would only cost work.
-            Some(t) if t < 6.0 => self.limit = LIMIT.max(mb * 1.25),
+            Some(t) if t < 6.0 => (self.need, self.limit) = (mb, LIMIT.max(mb * 1.25)),
             t => {
                 if idle < 4.0 {
                     self.limit = LIMIT;
                 }
-                if idle >= 2.0 && mb > self.limit && t.is_none_or(|t| t > 10.0) {
+                // In use too, or what starting up and old pages left behind would stay for as long as the mouse moves.
+                let (most, wait) = if idle >= 2.0 { (self.limit, 10.0) } else { (BUSY.max(self.need * 1.5), 20.0) };
+                if mb > most && t.is_none_or(|t| t > wait) {
                     win::tidy();
                     win::trim();
                     self.trimmed = Some(Instant::now());
