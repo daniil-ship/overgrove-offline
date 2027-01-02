@@ -358,8 +358,9 @@ pub(crate) fn post_text(url: &str, body: &str, content_type: &str) -> Result<Str
         .header("Content-Type", content_type)
         .body(body.as_bytes().to_vec())
         .map_err(|_| "Couldn't build the request.".to_string())?;
-    let request = AGENT.configure_request(request).http_status_as_error(false).build();
-    let mut response = AGENT.run(request).map_err(fail)?;
+    let agent = AGENT.get();
+    let request = agent.configure_request(request).http_status_as_error(false).build();
+    let mut response = agent.run(request).map_err(fail)?;
     response.body_mut().read_to_string().map_err(fail)
 }
 /// With one header that says who is asking. It never follows the server elsewhere.
@@ -396,7 +397,7 @@ pub(crate) fn bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         ureq::Error::StatusCode(c) => format!("Couldn't download it: the server answered {c}."),
         e => format!("Couldn't reach the server. Check your internet connection and try again. ({e})"),
     };
-    let response = AGENT.get(url).call().map_err(fail)?;
+    let response = AGENT.get().get(url).call().map_err(fail)?;
     let mut data = Vec::new();
     response.into_body().into_reader().read_to_end(&mut data).map_err(|e| format!("Couldn't read the download: {e}"))?;
     if data.len() as u64 > limit {
