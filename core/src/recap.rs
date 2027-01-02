@@ -9,13 +9,19 @@ pub fn day_of(unix: u64, offset: i64) -> u32 {
 }
 /// Month and day of a day counted from 1970.
 pub fn month_day(day: u32) -> (u32, u32) {
+    let (_, m, d) = date(day);
+    (m, d)
+}
+/// Year, month and day.
+fn date(day: u32) -> (u32, u32, u32) {
     // Years that start in March put the odd month last. From Howard Hinnant's date algorithms.
     let z = day + 719_468;
     let doe = z % 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let m = (5 * doy + 2) / 153;
-    (if m < 10 { m + 3 } else { m - 9 }, doy - (153 * m + 2) / 5 + 1)
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    (z / 146_097 * 400 + yoe + (month <= 2) as u32, month, doy - (153 * m + 2) / 5 + 1)
 }
 
 impl Instance {
@@ -37,8 +43,10 @@ impl Instance {
         let (mut at, end) = (s.started, s.started + s.seconds);
         while at < end {
             let day = day_of(at, offset);
-            let next = ((day as u64 + 1) * DAY).saturating_add_signed(-offset).min(end);
+            let local = at.saturating_add_signed(offset);
+            let next = (at + 3600 - local % 3600).min(end);
             *self.days.entry(day).or_default() += (next - at) as u32;
+            self.parts.entry(date(day).0).or_default()[(local % DAY / 21_600) as usize] += next - at;
             at = next;
         }
     }
@@ -83,6 +91,64 @@ pub fn recap(instances: &[Instance], today: u32, offset: i64) -> Recap {
     r
 }
 
+/// One year of playing, from what was written down. What is not known stays empty.
+#[derive(Default, Debug)]
+pub struct Year {
+    pub sum: Recap,
+    /// Id and seconds, the most played first, three at most.
+    pub top: Vec<(String, u64)>,
+    pub months: [u64; 12],
+    /// Night, morning, afternoon or evening. None unless the times of all that year's playing are known.
+    pub favourite_part: Option<usize>,
+}
+/// The years with any playing in them, the newest first.
+pub fn years(instances: &[Instance], offset: i64) -> Vec<u32> {
+    let mut y: Vec<u32> = recap(instances, 0, offset).days.keys().map(|d| date(*d).0).collect();
+    y.dedup();
+    y.reverse();
+    y
+}
+pub fn year_recap(instances: &[Instance], year: u32, offset: i64) -> Year {
+    let mut out = Year::default();
+    let (mut parts, mut known) = ([0; 4], true);
+    let mut of_year = vec![];
+    for i in instances {
+        let mut i = i.clone();
+        // What the last games say about the time of day.
+        let mut recent = Instance { days: Default::default(), parts: Default::default(), ..i.clone() };
+        std::mem::take(&mut recent.sessions).iter().for_each(|s| recent.spread(s, offset));
+        if i.days.is_empty() {
+            (i.days, i.parts) = (recent.days.clone(), recent.parts.clone());
+        }
+        i.days.retain(|d, _| date(*d).0 == year);
+        i.total_seconds = i.days.values().map(|s| *s as u64).sum();
+        if i.total_seconds == 0 {
+            continue;
+        }
+        match [&i.parts, &recent.parts].iter().filter_map(|p| p.get(&year)).find(|p| p.iter().sum::<u64>() >= i.total_seconds) {
+            Some(p) => (0..4).for_each(|n| parts[n] += p[n]),
+            None => known = false,
+        }
+        i.days.iter().for_each(|(d, s)| out.months[date(*d).1 as usize - 1] += *s as u64);
+        out.top.push((i.id.clone(), i.total_seconds));
+        of_year.push(i);
+    }
+    out.sum = recap(&of_year, u32::MAX - 1, offset);
+    out.top.sort_by_key(|t| std::cmp::Reverse(t.1));
+    out.top.truncate(3);
+    out.favourite_part = (known && parts != [0; 4]).then(|| (0..4).max_by_key(|n| parts[*n]).unwrap_or(0));
+    out
+}
+/// The year to offer by itself: from 1 December to 31 January, once.
+pub fn year_offer(year: u32, month: u32, seen: u32) -> Option<u32> {
+    let y = match month {
+        12 => year,
+        1 => year - 1,
+        _ => return None,
+    };
+    (seen < y).then_some(y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +168,17 @@ mod tests {
         assert_eq!((r.longest_streak, r.streak, r.best), (4, 4, Some((100, 3600))));
         assert_eq!((r.seconds, r.favourite), (57_820, Some(("a".into(), 57_200))));
         assert_eq!(recap(&[a], 105, 0).streak, 0);
+        // Day 364 is the last of 1970: a game over midnight is split between the years.
+        let mut c = new("c");
+        c.played(game(364, 23, 7200), 0);
+        assert_eq!(years(&[c.clone()], 0), [1971, 1970]);
+        let y = year_recap(&[c.clone()], 1970, 0);
+        assert_eq!((y.sum.seconds, y.sum.days.len(), y.months[11], y.favourite_part), (3600, 1, 3600, Some(3)));
+        assert_eq!(year_recap(&[c.clone()], 1971, 0).favourite_part, Some(0));
+        // Playing that no time of day is known for: say nothing about it.
+        c.days.insert(10, 500);
+        assert_eq!(year_recap(&[c], 1970, 0).favourite_part, None);
+        assert_eq!((year_offer(2026, 12, 0), year_offer(2027, 1, 0), year_offer(2027, 1, 2026), year_offer(2027, 2, 0)), (Some(2026), Some(2026), None, None));
         // Seven hours ahead, 23:00 is already the next day.
         assert_eq!(day_of(23 * 3600, 7 * 3600), 1);
     }

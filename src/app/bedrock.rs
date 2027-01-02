@@ -1,5 +1,6 @@
 //! Minecraft Bedrock: its instances, worlds, and add-ons from files. Windows holds one release and one Preview at a
 //! time, with one folder each for everything. An instance can want a certain version; Play puts that one in first.
+use crate::lang::tf;
 use super::manage::{Tab, back_up, megabytes, read_backups, when};
 use super::*;
 use overgrove_core::bedrock::*;
@@ -115,13 +116,13 @@ impl App {
         };
         let game = games.iter().find(|g| g.preview == p);
         if !wanted.is_empty() {
-            y += u.block(&if game.is_some_and(|g| g.is(&wanted)) { format!("{name} {wanted} is installed.") } else { format!("Play downloads {wanted}, about 2 GB, and Windows installs it. That takes a few minutes the first time.") }, x, y, iw, 15.0, true, t.ink) + 6.0;
+            y += u.block(&if game.is_some_and(|g| g.is(&wanted)) { tf!("{0} {1} is installed.", name, wanted) } else { tf!("Play downloads {0}, about 2 GB, and Windows installs it. That takes a few minutes the first time.", wanted) }, x, y, iw, 15.0, true, t.ink) + 6.0;
             u.block("Windows keeps one version at a time, so changing it means downloading again. Your worlds are backed up first. Older versions can't open worlds from newer ones. You need to own the game on the account in Microsoft Store.", x, y, iw, 14.0, false, t.soft);
             self.bedrock_create_button(u, r(x, foot, iw, 48.0), &wanted);
             return;
         }
         let Some(game) = game else {
-            y += u.block(&format!("{name} isn't installed for this Windows user."), x, y, iw, 15.0, true, t.ink) + 6.0;
+            y += u.block(&tf!("{0} isn't installed for this Windows user.", name), x, y, iw, 15.0, true, t.ink) + 6.0;
             u.block("Get it from Microsoft Store with the account that owns it, or choose a version above.", x, y, iw, 15.0, false, t.soft);
             let half = (iw - 8.0) / 2.0;
             if u.button("bedrock again", r(x, foot, half, 48.0), Kind::Quiet, None, "Look again", "", true) {
@@ -132,7 +133,7 @@ impl App {
             }
             return;
         };
-        y += u.block(&format!("{name} {} is installed.", shown(&game.version)), x, y, iw, 15.0, true, t.ink) + 6.0;
+        y += u.block(&tf!("{0} {1} is installed.", name, shown(&game.version)), x, y, iw, 15.0, true, t.ink) + 6.0;
         u.block("Its worlds and packs belong to the game itself, so every Bedrock instance sees the same ones.", x, y, iw, 15.0, false, t.soft);
         self.bedrock_create_button(u, r(x, foot, iw, 48.0), "");
     }
@@ -189,25 +190,27 @@ impl App {
     fn put_bedrock_in(&mut self, id: &str, wanted: String, join: Option<String>) {
         let Some(p) = self.store.instances.iter().find(|i| i.id == id).map(preview) else { return };
         let (root, of) = (self.store.root.clone(), id.to_string());
-        self.job(&format!("bedrock version {id}"), &format!("Getting Bedrock {wanted} ready"), move |tick| {
+        self.job(&format!("bedrock version {id}"), &tf!("Getting Bedrock {0} ready", wanted), move |tick| {
             if installed().iter().any(|g| g.preview == p && g.is(&wanted)) {
                 return Ok(());
             }
             let game = Bedrock::open(p);
             game.free()?;
-            let v = overgrove_core::bedrock::versions(&root)?.into_iter().find(|v| v.preview == p && v.name == wanted).ok_or_else(|| format!("Bedrock {wanted} isn't on Microsoft's servers any more. Choose another version in the instance's options."))?;
+            let v = overgrove_core::bedrock::versions(&root)?.into_iter().find(|v| v.preview == p && v.name == wanted).ok_or_else(|| tf!("Bedrock {0} isn't on Microsoft's servers any more. Choose another version in the instance's options.", wanted))?;
             let package = download(&root, &v, &|need| {
                 let free = win::free_space(&root);
-                if free < need { Err(format!("Bedrock {wanted} needs {} of free space while it installs, and there is {}.", megabytes(need), megabytes(free))) } else { Ok(()) }
+                if free < need { Err(tf!("Bedrock {0} needs {1} of free space while it installs, and there is {2}.", wanted, megabytes(need), megabytes(free))) } else { Ok(()) }
             }, tick)?;
             game.free()?;
             for w in game.worlds() {
-                if !tick(&format!("Backing up {}", w.name), 0.0) {
+                if !tick(&tf!("Backing up {0}", w.name), 0.0) {
                     return Err(crate::net::CANCELLED.into());
                 }
                 let dir = backups(&root, p).join(&w.id);
-                back_up(&w.dir, &super::timeline::free_name(&dir, &super::timeline::stamp()), &|_, _| tick(&format!("Backing up {}", w.name), 0.0))?;
+                let to = super::timeline::free_name(&dir, &super::timeline::stamp());
+                back_up(&w.dir, &to, &|_, _| tick(&tf!("Backing up {0}", w.name), 0.0))?;
                 let _ = fs::write(dir.join("levelname.txt"), &w.name);
+                overgrove_core::cloud::made(&root, &to);
             }
             if !tick("Windows is installing it. This can take some minutes", 0.0) {
                 return Err(crate::net::CANCELLED.into());
@@ -248,6 +251,7 @@ impl App {
         let (p, id) = (preview(i), i.id.clone());
         let restoring = self.busy(&format!("restore {id}"));
         let keep = backups(&self.store.root, p);
+        let cloud = self.store.settings.cloud_folder.clone();
         self.later(
             move || {
                 let b = Bedrock::open(p);
@@ -258,7 +262,8 @@ impl App {
                     }
                     (b.worlds(), b.packs())
                 });
-                let saved = read_backups(&keep);
+                let mut saved = read_backups(&keep);
+                saved.extend(super::cloud::found(&cloud, true));
                 let names = fs::read_dir(&keep).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, fs::read_to_string(e.path().join("levelname.txt")).ok()?))).collect();
                 (read, saved, names)
             },
@@ -312,7 +317,7 @@ impl App {
         let (worlds, packs) = &read;
         let at = worlds.iter().position(|w| w.id == self.bedrock.world).unwrap_or(0);
         if !worlds.is_empty() {
-            let names: Vec<String> = worlds.iter().map(|w| format!("On in {}", w.name)).collect();
+            let names: Vec<String> = worlds.iter().map(|w| tf!("On in {0}", w.name)).collect();
             let dw = (v.w - aw - fw - 34.0).clamp(80.0, 300.0);
             if let Some(n) = self.dropdown(u, "bedrock world", r(v.x + 8.0, v.y, dw, 42.0), "World whose packs are switched", &names, at) {
                 self.bedrock.world = worlds[n].id.clone();
@@ -397,7 +402,7 @@ impl App {
         }
         let (name, p) = (f.file_name().unwrap_or_default().to_string_lossy().into_owned(), preview(&i));
         // Its own key for each file, so several can be dropped at once.
-        self.job(&format!("bedrock add {name}"), &format!("Adding {name}"), move |tick| Bedrock::open(p).install(&f, &win::recycle, tick), move |a, words| {
+        self.job(&format!("bedrock add {name}"), &tf!("Adding {0}", name), move |tick| Bedrock::open(p).install(&f, &win::recycle, tick), move |a, words| {
             if a.current().is_some_and(|c| c.id == i.id) {
                 a.read_bedrock(&i);
             }
@@ -441,7 +446,7 @@ impl App {
     }
     pub(super) fn add_on_sheet(&mut self, u: &mut Ui, f: &Path, x: f32, y: f32, iw: f32, foot: f32) {
         let t = u.theme;
-        u.block(&format!("\"{}\" was just downloaded. Overgrove checks it, then puts it into Minecraft Bedrock.", f.file_name().unwrap_or_default().to_string_lossy()), x, y, iw, 15.0, false, t.soft);
+        u.block(&tf!("\"{0}\" was just downloaded. Overgrove checks it, then puts it into Minecraft Bedrock.", f.file_name().unwrap_or_default().to_string_lossy()), x, y, iw, 15.0, false, t.soft);
         let half = (iw - 8.0) / 2.0;
         if u.button("no add-on", r(x, foot, half, 48.0), Kind::Quiet, None, "Not now", "", true) {
             self.sheet = None;
@@ -521,7 +526,8 @@ impl App {
         let (from, name, icon, of) = (w.dir.clone(), w.name.clone(), w.icon.clone(), i.clone());
         let dir = backups(&self.store.root, p).join(&w.id);
         let said = name.clone();
-        self.job(key, &format!("Backing up {name}"), move |tick| {
+        let root = self.store.root.clone();
+        self.job(key, &tf!("Backing up {0}", name), move |tick| {
             // The game holds its worlds open, and half a world is no backup.
             Bedrock::open(p).free()?;
             let to = super::timeline::free_name(&dir, &super::timeline::stamp());
@@ -530,12 +536,13 @@ impl App {
             if let Some(i) = icon.and_then(|f| fs::read(f).ok()).and_then(|b| crate::net::picture(&b, 256)) {
                 let _ = fs::write(to.with_extension("png"), tex::encode(&i));
             }
+            overgrove_core::cloud::made(&root, &to);
             Ok(())
         }, move |a, ()| {
             if a.current().is_some_and(|c| c.id == of.id) {
                 a.read_bedrock(&of);
             }
-            a.say(format!("{said} is backed up."));
+            a.say(tf!("{0} is backed up.", said));
         });
     }
 
@@ -599,7 +606,7 @@ impl App {
                 match key {
                     "option desk" => {
                         let r = desktop::on_desktop(&i.name, &desktop::Ask { id: i.id.clone(), join: None });
-                        self.say(r.map_or_else(|e| e, |()| format!("{} is on your desktop. It goes straight into the game.", i.name)));
+                        self.say(r.map_or_else(|e| e, |()| tf!("{0} is on your desktop. It goes straight into the game.", i.name)));
                     }
                     "option store" => open_store(preview(i)),
                     _ if self.in_use(&i.id) => {}

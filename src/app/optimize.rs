@@ -1,4 +1,5 @@
 //! Optimize: well-known performance mods and a sensible amount of memory, and the way back.
+use crate::lang::tf;
 use super::*;
 use crate::modrinth::{self, Kind as What, Lock};
 
@@ -48,7 +49,7 @@ impl App {
         self.sheet = None;
         self.job(
             "optimize",
-            &format!("Optimizing {}", i.name),
+            &tf!("Optimizing {0}", i.name),
             move |tick| {
                 let mut added = vec![];
                 let n = GOOD.len() as f32;
@@ -56,7 +57,7 @@ impl App {
                     if *slug == "embeddium" && added.contains(&"Sodium") {
                         continue;
                     }
-                    if !tick(&format!("Checking {name}"), k as f32 / n) {
+                    if !tick(&tf!("Checking {0}", name), k as f32 / n) {
                         break;
                     }
                     let Ok(p) = modrinth::project(slug) else { continue };
@@ -65,13 +66,13 @@ impl App {
                     }
                 }
                 if added.is_empty() {
-                    return Err(format!("No performance mods fit {} {} yet, or Modrinth can't be reached.", lock.loader.label(), lock.mc));
+                    return Err(tf!("No performance mods fit {0} {1} yet, or Modrinth can't be reached.", lock.loader.label(), lock.mc));
                 }
                 let files = place.items().into_iter().map(|i| i.file).filter(|f| !have.contains(f)).collect();
                 // The first way back is the real one, so a second run keeps it and adds to it.
                 let mut b: Before = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Before { vanilla, memory: old, files: vec![] });
                 b.files.extend::<Vec<String>>(files);
-                std::fs::write(&note, serde_json::to_vec(&b).unwrap_or_default()).map_err(|e| format!("The way back could not be saved: {e}"))?;
+                std::fs::write(&note, serde_json::to_vec(&b).unwrap_or_default()).map_err(|e| tf!("The way back could not be saved: {0}", e))?;
                 Ok((i.id, added))
             },
             move |a, (id, added)| {
@@ -86,7 +87,7 @@ impl App {
                         return;
                     }
                 }
-                a.say(format!("Added {}, and set memory to {:.1} GB. Undo it any time from Optimize.", added.join(", "), memory as f32 / 1024.0));
+                a.say(tf!("Added {0}, and set memory to {1} GB. Undo it any time from Optimize.", added.join(", "), format_args!("{:.1}", memory as f32 / 1024.0)));
             },
         );
     }
@@ -122,11 +123,11 @@ impl App {
         let Some(i) = self.current().cloned() else { return };
         let done = self.optimized();
         let mb = self.good_memory();
-        let first = if i.loader == Loader::Vanilla { format!("{} runs without mods now. Optimize sets up Fabric and adds performance mods. It looks and plays the same, only smoother.", i.name) } else { format!("Adds performance mods that fit {}. The game looks and plays the same, only smoother.", describe(&i)) };
+        let first = if i.loader == Loader::Vanilla { tf!("{0} runs without mods now. Optimize sets up Fabric and adds performance mods. It looks and plays the same, only smoother.", i.name) } else { tf!("Adds performance mods that fit {0}. The game looks and plays the same, only smoother.", describe(&i)) };
         let mut y = y + u.block(&first, x, y, iw, 15.0, false, t.ink) + 14.0;
         let list = "From Modrinth: Sodium or Embeddium, Lithium, FerriteCore, Entity Culling, ImmediatelyFast, ModernFix and Dynamic FPS, whichever fit.";
         y += u.block(list, x, y, iw, 14.0, false, t.soft) + 14.0;
-        u.block(&format!("Memory becomes {:.1} GB, for a PC with {:.0} GB.", mb as f32 / 1024.0, win::memory() as f32 / 1024.0), x, y, iw, 14.0, false, t.soft);
+        u.block(&tf!("Memory becomes {0} GB, for a PC with {1} GB.", format_args!("{:.1}", mb as f32 / 1024.0), format_args!("{:.0}", win::memory() as f32 / 1024.0)), x, y, iw, 14.0, false, t.soft);
         let half = if done { (iw - 8.0) / 2.0 } else { iw };
         if done && u.button("unoptimize", r(x, foot, half, 48.0), Kind::Quiet, Some("undo"), "Undo it", "", true) {
             self.unoptimize();

@@ -168,7 +168,7 @@ impl Region {
 }
 
 /// Java's LZ4BlockOutputStream: blocks with a 21 byte header, each plain LZ4 or stored.
-fn lz4(mut d: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn lz4(mut d: &[u8]) -> Option<Vec<u8>> {
     let mut out = vec![];
     while d.len() >= 21 && &d[..8] == b"LZ4Block" {
         let n = |k: usize| u32::from_le_bytes(d[k..k + 4].try_into().unwrap()) as usize;
@@ -237,6 +237,10 @@ fn lz4_block(s: &[u8], out: &mut Vec<u8>, end: usize) -> Option<()> {
 /// Gives the copy its own name in the game's list. Alone, Minecraft reads the player from level.dat, where a server leaves
 /// them as they were before hosting: if the server knows this player, that old one goes and the newer file counts.
 pub fn from_server(world: &Path, name: &str, me: &str) -> Option<()> {
+    hand_over(world, name, me, false)
+}
+/// With `stranger`, the player in level.dat is someone else, who must never be taken for this one: it always goes.
+pub fn hand_over(world: &Path, name: &str, me: &str, stranger: bool) -> Option<()> {
     let id: String = me.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_lowercase();
     let known = id.len() == 32 && {
         let file = format!("{}-{}-{}-{}-{}.dat", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]);
@@ -259,7 +263,12 @@ pub fn from_server(world: &Path, name: &str, me: &str) -> Option<()> {
             let value = at(&c);
             c.skip(tag, 0)?;
             match (tag, key) {
-                (10, "Player") if known => edits.push((start..at(&c), vec![])),
+                (10, "Player") if known || stranger => edits.push((start..at(&c), vec![])),
+                // Newer games say here whose file it is instead.
+                (11, "singleplayer_uuid") if stranger && id.len() == 32 => {
+                    let mine: Vec<u8> = (0..16).filter_map(|n| u8::from_str_radix(&id[n * 2..n * 2 + 2], 16).ok()).collect();
+                    edits.push((value..at(&c), [&4i32.to_be_bytes()[..], &mine].concat()));
+                }
                 (8, "LevelName") => edits.push((value..at(&c), [&(name.len() as u16).to_be_bytes(), name.as_bytes()].concat())),
                 _ => {}
             }
@@ -289,9 +298,9 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 
 /* ---------- one chunk, only what is needed ---------- */
 
-struct Cursor<'a>(&'a [u8]);
+pub(crate) struct Cursor<'a>(pub(crate) &'a [u8]);
 impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (a, b) = self.0.split_at_checked(n)?;
         self.0 = b;
         Some(a)
@@ -299,7 +308,7 @@ impl<'a> Cursor<'a> {
     fn u8(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
     }
-    fn len(&mut self) -> Option<usize> {
+    pub(crate) fn len(&mut self) -> Option<usize> {
         usize::try_from(i32::from_be_bytes(self.take(4)?.try_into().ok()?)).ok()
     }
     fn str(&mut self) -> Option<&'a str> {
@@ -307,14 +316,15 @@ impl<'a> Cursor<'a> {
         Some(std::str::from_utf8(self.take(n as usize)?).unwrap_or("?"))
     }
     /// The next named tag of a compound; kind 0 ends it.
-    fn entry(&mut self) -> Option<Option<(u8, &'a str)>> {
+    pub(crate) fn entry(&mut self) -> Option<Option<(u8, &'a str)>> {
         Some(match self.u8()? {
             0 => None,
             t => Some((t, self.str()?)),
         })
     }
-    fn skip(&mut self, tag: u8, depth: u8) -> Option<()> {
-        if depth > 32 {
+    pub(crate) fn skip(&mut self, tag: u8, depth: u16) -> Option<()> {
+        // Minecraft's own limit.
+        if depth > 512 {
             return None;
         }
         match tag {
@@ -946,6 +956,21 @@ mod tests {
         std::fs::write(d.join("playerdata/00112233-4455-6677-8899-aabbccddeeff.dat"), "").unwrap();
         from_server(&d, "Ours", me).unwrap();
         assert!(data()["LevelName"].as_str() == Some("Ours") && !data().contains_key("Player") && data().contains_key("hardcore"));
+        // A new host who never played here doesn't become the last one.
+        b.clear();
+        b.extend([10, 0, 0, 10, 0, 4]);
+        b.extend(b"Data");
+        b.extend([10, 0, 6]);
+        b.extend(b"Player");
+        b.push(0);
+        b.extend([11, 0, 17]);
+        b.extend(b"singleplayer_uuid");
+        b.extend([0, 0, 0, 4]);
+        b.extend([7; 16]);
+        b.extend([0, 0]);
+        std::fs::write(d.join("level.dat"), &b).unwrap();
+        hand_over(&d, "Ours", "ffffffff00000000000000000000000a", true).unwrap();
+        assert!(!data().contains_key("Player") && matches!(&data()["singleplayer_uuid"], Nbt::IntArray(a) if *a == [-1, 0, 0, 10]));
         let _ = std::fs::remove_dir_all(&d);
     }
     /// A chunk with stone up to y -49 (section -4, below zero) and one pillar of a mod's block.

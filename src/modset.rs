@@ -1,4 +1,5 @@
 //! A whole mod setup at once: earlier ones to go back to, moving to another Minecraft, and the search for the mod that breaks the game.
+use crate::lang::tf;
 use crate::{
     modrinth::{self, Block, Item, Kind, Lock, Place, Version},
     net,
@@ -80,7 +81,7 @@ impl Place {
         })();
         if let Err(e) = saved {
             let _ = fs::remove_dir_all(&at);
-            return Err(format!("The mods could not be saved first, so nothing was changed: {e}"));
+            return Err(tf!("The mods could not be saved first, so nothing was changed: {0}", e));
         }
         for old in self.setups().iter().skip(KEEP) {
             let _ = fs::remove_dir_all(&old.at);
@@ -89,7 +90,7 @@ impl Place {
     }
     /// Puts an earlier setup back. What is there now has to be kept first.
     pub fn go_back(&self, s: &Setup) -> Result<(), String> {
-        let lost = |e: std::io::Error| format!("Not everything could be put back: {e}. Close the game and try again. Nothing is lost.");
+        let lost = |e: std::io::Error| tf!("Not everything could be put back: {0}. Close the game and try again. Nothing is lost.", e);
         for (n, (i, _)) in s.items.iter().enumerate() {
             if !inside(&i.file) || !s.at.join(n.to_string()).is_file() {
                 return Err("That earlier setup is damaged, so nothing was changed.".into());
@@ -163,14 +164,14 @@ impl Place {
     }
     /// Switches the mods as this step of the search needs them. Saved first, so the way back is never lost.
     pub fn follow(&self, h: &Hunt) -> Result<(), String> {
-        fs::write(self.hunt_file(), serde_json::to_vec(h).unwrap_or_default()).map_err(|e| format!("The search could not be saved: {e}"))?;
+        fs::write(self.hunt_file(), serde_json::to_vec(h).unwrap_or_default()).map_err(|e| tf!("The search could not be saved: {0}", e))?;
         self.arrange(&|i| h.was_on.contains(&i.file).then(|| h.on.contains(&i.file)))
     }
     pub fn end_hunt(&self, h: &Hunt, leave_off: bool) -> Result<(), String> {
         if !leave_off {
             self.arrange(&|i| h.was_on.contains(&i.file).then_some(true))?;
         }
-        fs::remove_file(self.hunt_file()).map_err(|e| format!("The search could not be ended: {e}"))
+        fs::remove_file(self.hunt_file()).map_err(|e| tf!("The search could not be ended: {0}", e))
     }
     pub fn new_hunt(&self) -> Hunt {
         // Without the internet the search still works, only without knowing which mods need which.
@@ -342,7 +343,7 @@ impl Shared {
             }
         }
         s.o = fs::read_to_string(place.game.join("options.txt")).unwrap_or_default().lines().filter(|l| shareable(l)).map(String::from).collect();
-        let json = serde_json::to_vec(&s).map_err(|e| format!("The code could not be made: {e}"))?;
+        let json = serde_json::to_vec(&s).map_err(|e| tf!("The code could not be made: {0}", e))?;
         Ok((format!("{CODE}{}", crate::world::letters(&json)), left))
     }
     /// Anyone can write a code, so every part of it is checked before it is used.
@@ -366,9 +367,9 @@ impl Shared {
             store.save_instance(&i)?;
             let place = place_of(store, &i);
             let mut gone = 0;
-            fs::create_dir_all(&place.game).map_err(|e| format!("The instance's folder could not be made: {e}"))?;
+            fs::create_dir_all(&place.game).map_err(|e| tf!("The instance's folder could not be made: {0}", e))?;
             if !self.o.is_empty() {
-                fs::write(place.game.join("options.txt"), self.o.join("\n") + "\n").map_err(|e| format!("The settings could not be saved: {e}"))?;
+                fs::write(place.game.join("options.txt"), self.o.join("\n") + "\n").map_err(|e| tf!("The settings could not be saved: {0}", e))?;
             }
             if self.l == Loader::Horizon && !self.h.is_empty() {
                 let index = crate::horizon_mods::fetch_index(&place)?;

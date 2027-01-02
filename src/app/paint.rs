@@ -1,4 +1,5 @@
 //! The skin editor: paint on the flat skin or straight onto the player.
+use crate::lang::tf;
 use super::{picker::Picker, *};
 use crate::{math::*, tex::Image, world::FACES};
 
@@ -273,7 +274,7 @@ impl App {
                 self.add_skin(&to);
                 self.trying = Some(key);
             }
-            Err(e) => self.say(format!("The skin could not be saved: {e}")),
+            Err(e) => self.say(tf!("The skin could not be saved: {0}", e)),
         }
     }
     pub(super) fn editor_panel(&mut self, u: &mut Ui, g: &mut Gfx, p: Rect) {
@@ -355,7 +356,7 @@ impl App {
             let b = r(cx + n as f32 * (each + 3.0), sq.y + sq.h + 90.0, each, each);
             let k = id("used") ^ n as u64;
             let (_, _, chosen) = u.hit(k, b);
-            u.named(k, &format!("Colour {:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+            u.named(k, &tf!("Colour {0}{1}{2}", format_args!("{:02X}", c[0]), format_args!("{:02X}", c[1]), format_args!("{:02X}", c[2])));
             u.fill(b, 7.0, [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]);
             u.focus_ring(k, b, 7.0);
             if chosen {

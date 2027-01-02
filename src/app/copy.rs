@@ -1,4 +1,5 @@
 //! "Copy to another instance": worlds and chosen settings. The copying itself is in `core/src/copy.rs`.
+use crate::lang::tf;
 use super::*;
 
 #[derive(Default)]
@@ -80,7 +81,7 @@ impl App {
             Some(w) => {
                 for (world, made) in w {
                     let on = self.copy.what.worlds.contains(world);
-                    let more = made.as_ref().map_or_else(String::new, |m| format!("Saved by Minecraft {m}"));
+                    let more = made.as_ref().map_or_else(String::new, |m| tf!("Saved by Minecraft {0}", m));
                     if u.switch(&format!("copy world {world}"), r(x - 12.0, line, iw + 24.0, 56.0), world, &more, on) {
                         if on {
                             self.copy.what.worlds.retain(|x| x != world);
@@ -96,7 +97,7 @@ impl App {
         u.clip_to(None);
         u.set_height("copy list", line + 40.0 - top);
         let (note, warn) = if newer {
-            (format!("{name} runs an older Minecraft ({version}). A newer world may break there."), true)
+            (tf!("{0} runs an older Minecraft ({1}). A newer world may break there.", name, version), true)
         } else {
             ("Nothing is overwritten. Settings are backed up first.".to_string(), false)
         };
@@ -113,12 +114,12 @@ impl App {
         }
         self.sheet = None;
         let (a, b, what, name) = (from.to_string(), to.to_string(), self.copy.what.clone(), name.to_string());
-        self.job(&format!("copy between {from} {to}"), &format!("Copying to {name}"), move |tick| copy_between(&Store::open(), &a, &b, &what, tick), move |app, done| {
+        self.job(&format!("copy between {from} {to}"), &tf!("Copying to {0}", name), move |tick| copy_between(&Store::open(), &a, &b, &what, tick), move |app, done| {
             let mut words = Vec::new();
             match done.worlds.len() {
                 0 => {}
                 1 => words.push("1 world".to_string()),
-                n => words.push(format!("{n} worlds")),
+                n => words.push(tf!("{0} worlds", n)),
             }
             if done.settings > 0 {
                 words.push("settings".into());
@@ -126,9 +127,9 @@ impl App {
             if done.servers {
                 words.push("the server list".into());
             }
-            let mut said = if words.is_empty() { format!("Nothing new to copy to {name}.") } else { format!("Copied {} to {name}.", words.join(", ")) };
+            let mut said = if words.is_empty() { tf!("Nothing new to copy to {0}.", name) } else { tf!("Copied {0} to {1}.", words.join(", "), name) };
             for (old, new) in done.worlds.iter().filter(|w| w.0 != w.1) {
-                said += &format!(" {old} is there as {new}.");
+                said += &tf!(" {0} is there as {1}.", old, new);
             }
             for note in done.notes {
                 said += &format!(" {note}");

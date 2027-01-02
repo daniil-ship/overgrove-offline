@@ -1,5 +1,6 @@
 //! The New Year look: gold in versions 0.2.0 to 0.2.2, and the Lunar New Year's red for a week on either side of it.
 //! Everything that flies is one small cube in many colours, so it costs no pictures and hardly any memory.
+use crate::lang::tf;
 use crate::{life::share, math::*, win, world::Mesh};
 use std::{sync::OnceLock, time::{Instant, SystemTime, UNIX_EPOCH}};
 
@@ -46,9 +47,9 @@ impl Look {
         let (name, wish) = if self == Look::Gold { ("2027", "Happy New Year 2027!") } else { ("Lunar New Year", "Happy Lunar New Year!") };
         let minutes = (left + 59) / 60;
         Some(match left {
-            61..=DAY if minutes >= 60 => format!("{name} in {} h {} min", minutes / 60, minutes % 60),
-            61..=DAY => format!("{name} in {minutes} min"),
-            1..=60 => format!("{name} in {left}"),
+            61..=DAY if minutes >= 60 => tf!("{0} in {1} h {2} min", name, minutes / 60, minutes % 60),
+            61..=DAY => tf!("{0} in {1} min", name, minutes),
+            1..=60 => tf!("{0} in {1}", name, left),
             _ if (-DAY + 1..=0).contains(&left) => wish.into(),
             _ => return None,
         })
@@ -184,6 +185,8 @@ mod tests {
         assert_eq!(look([0, 2, 3], at(1, 29)), None);
         assert_eq!((look([0, 2, 3], at(1, 30)), look([0, 9, 0], at(2, 13) + DAY - 1), look([0, 2, 3], at(2, 14))), (Some(Look::Lunar), Some(Look::Lunar), None));
         assert_eq!(look([0, 1, 12], at(1, 5)), None);
+        // 0.3.0: no gold, and the lunar one to the last second of 13 February.
+        assert_eq!([at(1, 1), at(1, 30) - 1, at(1, 30), at(2, 14) - 1, at(2, 14)].map(|t| look([0, 3, 0], t)), [None, None, Some(Look::Lunar), Some(Look::Lunar), None]);
         let words = |left: i64| Look::Gold.words(at(1, 1) - left);
         assert_eq!(words(DAY + 1), None);
         assert_eq!(words(2 * 3600).as_deref(), Some("2027 in 2 h 0 min"));

@@ -66,7 +66,7 @@ fn now() -> u64 {
 }
 
 /// Windows encrypts or decrypts `data` for the current user only.
-fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+pub(crate) fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_ptr().cast_mut() };
     let mut out = CRYPT_INTEGER_BLOB::default();
     unsafe {

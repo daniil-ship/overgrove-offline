@@ -133,7 +133,7 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn start(root: PathBuf, instance: Instance, memory_mb: u32, who: impl FnOnce() -> Result<Player, String> + Send + 'static, join: Option<String>, dress: Option<Dress>) -> Launch {
+    pub fn start(root: PathBuf, instance: Instance, memory_mb: u32, who: impl FnOnce(&dyn Fn(&str)) -> Result<Player, String> + Send + 'static, join: Option<String>, dress: Option<Dress>) -> Launch {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status { phase: Phase::Preparing, text: "Getting ready".into(), progress: 0.0 }),
             steps: Steps::default(),
@@ -165,7 +165,7 @@ impl Launch {
                     let _ = auto_backup_latest_world(&s, &root, &instance.id);
                 }
                 // Renewing a sign-in may take a moment, so it happens here and not in the window.
-                let who = who()?;
+                let who = who(&|t| s.set(Phase::Preparing, t, 0.02))?;
                 let ready = if instance.loader == crate::store::Loader::Horizon {
                     prepare_horizon(&s, &root, &instance, &who, join.as_deref())?
                 } else {
@@ -181,6 +181,8 @@ impl Launch {
             match result {
                 _ if s.cancel.load(Relaxed) => s.set(Phase::Cancelled, "Cancelled", 0.0),
                 Ok(()) => s.set(Phase::Finished, "Minecraft closed", 1.0),
+                // Stopped on purpose, with its own message.
+                Err(e) if e.is_empty() => s.set(Phase::Cancelled, "Cancelled", 0.0),
                 Err(e) => s.set(Phase::Failed(e.clone()), e, 0.0),
             }
         });
@@ -349,6 +351,7 @@ fn auto_backup_latest_world(s: &Shared, root: &Path, instance_id: &str) -> Resul
     if let Some(picture) = BACKUP_PICTURE.get() {
         picture(&world_dir, &dest);
     }
+    crate::cloud::made(root, &dest);
     let mut autos: Vec<(SystemTime, PathBuf)> = fs::read_dir(&backup_dir)
         .into_iter()
         .flatten()
@@ -1396,7 +1399,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("overgrove-horizon-{}", std::process::id()));
         let i: Instance = serde_json::from_value(serde_json::json!({"id":"h","name":"h","version":"26.4.1","loader":"Horizon"})).unwrap();
         for offline in [false, true] {
-            let who = move || Ok(if offline { Player::Offline { name: "Alex".into(), uuid: "u".into(), proof: Proof(()) } } else { Player::Demo });
+            let who = move |_: &dyn Fn(&str)| Ok(if offline { Player::Offline { name: "Alex".into(), uuid: "u".into(), proof: Proof(()) } } else { Player::Demo });
             let l = Launch::start(dir.clone(), i.clone(), 2048, who, None, None);
             while !matches!(l.status().phase, Phase::Failed(_)) {
                 thread::sleep(Duration::from_millis(5));

@@ -99,6 +99,9 @@ pub struct Instance {
     /// Seconds played on each day, counted from 1970.
     #[serde(default)]
     pub days: std::collections::BTreeMap<u32, u32>,
+    /// Seconds in each quarter of the clock (night, morning, afternoon, evening), for each year.
+    #[serde(default)]
+    pub parts: std::collections::BTreeMap<u32, [u64; 4]>,
     /// None = use Settings.
     #[serde(default)]
     pub memory_mb: Option<u32>,
@@ -146,6 +149,10 @@ pub struct Settings {
     pub updates: bool,
     /// Put the chosen skin into the game with a small resource pack, seen only on this PC.
     pub skin_in_game: bool,
+    /// Check new mods for malware.
+    pub scan_mods: bool,
+    /// "" follows Windows; "en" or a code like "vi".
+    pub language: String,
     /// "auto", "light", or "dark"
     pub theme_mode: String,
     /// The New Year look, over `theme_mode`, while there is one.
@@ -172,6 +179,18 @@ pub struct Settings {
     pub weather: bool,
     pub animals: bool,
     pub trophies: bool,
+    /// Hours played add small things to the six islands.
+    pub growth: bool,
+    /// The islands and their weather follow the date.
+    pub seasons: bool,
+    /// "north", "south", or "" for Windows' country.
+    pub hemisphere: String,
+    /// A folder of the player's own, such as a cloud one, that world backups are copied to. "" is off.
+    pub cloud_folder: String,
+    /// Copies of each world kept there.
+    pub cloud_keep: u32,
+    /// The last year whose recap was offered by itself.
+    pub recap_seen: u32,
     /// Keep a copy before an instance moves to another Minecraft version.
     pub back_up_first: bool,
     /// Overgrove's own buttons in its top row, in place of Windows' title bar.
@@ -179,6 +198,26 @@ pub struct Settings {
     /// Where the window was left: left, top, right, bottom.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
+    /// Also offer versions that aren't finished.
+    pub beta: bool,
+    pub proxy: ProxySettings,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxySettings {
+    /// "" is off, "windows" is Windows' own, "address" is `address`.
+    pub mode: String,
+    pub address: String,
+    pub user: String,
+    /// Encrypted by Windows for this user.
+    pub password: String,
+}
+
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "ProxySettings({:?}, {:?})", self.mode, self.address)
+    }
 }
 
 impl Default for Settings {
@@ -193,6 +232,10 @@ impl Default for Settings {
             discord: true,
             updates: true,
             skin_in_game: true,
+            scan_mods: true,
+            beta: false,
+            proxy: ProxySettings::default(),
+            language: String::new(),
             theme_mode: "auto".into(),
             party: false,
             party_offered: String::new(),
@@ -211,6 +254,12 @@ impl Default for Settings {
             weather: true,
             animals: true,
             trophies: true,
+            growth: true,
+            seasons: true,
+            hemisphere: String::new(),
+            cloud_folder: String::new(),
+            cloud_keep: 5,
+            recap_seen: 0,
             back_up_first: true,
             borderless: true,
             window: None,
@@ -299,6 +348,7 @@ impl Store {
             total_seconds: 0,
             sessions: Vec::new(),
             days: Default::default(),
+            parts: Default::default(),
             memory_mb: None,
             java: None,
             jvm_args: String::new(),

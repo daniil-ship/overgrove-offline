@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     modrinth::{Block, Kind as What, Lock},
     modset::{Hunt, Setup, Shared},
+    scan::{self, Mark, Report},
 };
 use overgrove_core::ModList;
 use std::collections::BTreeSet;
@@ -18,6 +19,21 @@ pub struct Mods {
     pub hunt: Option<Hunt>,
     /// Horizon instances whose mods were compared with its library.
     pub looked: BTreeSet<String>,
+    /// What the malware check found for the mods of `marks_of`, by file.
+    marks: std::collections::BTreeMap<String, Mark>,
+    marks_of: String,
+    scanning: bool,
+    again: bool,
+    /// Instances and the mods just switched off there: title and reason.
+    off: Vec<(String, String, String)>,
+    /// A dangerous mod the player wants on again.
+    asking: Option<Item>,
+    /// Instances whose unnamed mods Modrinth was asked about, once each time Overgrove runs.
+    named: BTreeSet<String>,
+}
+const NO_PROMISE: &str = "Overgrove checks files, but can't promise that a mod is safe.";
+fn scans(i: &Instance) -> bool {
+    !matches!(i.loader, Loader::Horizon | Loader::Bedrock)
 }
 /// What a list remembers of a thing: its project, which outlives an update, or else its file.
 fn mark(i: &Item) -> &str {
@@ -497,6 +513,167 @@ impl App {
                     }
                 });
                 self.jobs.makes_instance("from code");
+            }
+        }
+    }
+
+    /* ---------- malware check ---------- */
+    /// Looks at new and changed mods of the chosen instance, while no game runs.
+    pub(super) fn scan_mods_soon(&mut self) {
+        if !self.store.settings.scan_mods {
+            self.mods.marks.clear();
+            return;
+        }
+        if self.launch.is_some() || !self.background_runs.is_empty() || !self.items.iter().any(|i| i.kind == What::Mod) {
+            return;
+        }
+        let Some(i) = self.current().filter(|i| scans(i)).cloned() else { return };
+        if self.mods.scanning {
+            self.mods.again = true;
+            return;
+        }
+        self.mods.scanning = true;
+        scan::give_way(false);
+        let (place, id) = (self.place(&i), i.id);
+        self.later(
+            move || {
+                scan::lower_priority();
+                scan::instance(&place, false, &|| {})
+            },
+            move |a, mut r| {
+                a.mods.scanning = false;
+                a.mods.marks = std::mem::take(&mut r.marks);
+                a.mods.marks_of = id.clone();
+                let changed = !r.off.is_empty();
+                a.mods_found(id, r);
+                if std::mem::take(&mut a.mods.again) || changed {
+                    a.reload_items();
+                }
+            },
+        );
+    }
+    /// The same check before a game or server starts. An error means: don't start.
+    pub(super) fn mod_guard(&self, i: &Instance) -> impl FnOnce(&dyn Fn(&str)) -> Result<(), String> + Send + 'static {
+        let on = self.store.settings.scan_mods && scans(i);
+        let (place, id, tx) = (self.place(i), i.id.clone(), self.tx.clone());
+        let (instance, game) = (i.clone(), place.game.clone());
+        move |say| {
+            // a stale copy is harmless enough that it never blocks the game
+            let _ = crate::client::refresh(&instance, &game);
+            if !on {
+                return Ok(());
+            }
+            scan::give_way(true);
+            let r = scan::instance(&place, true, &|| say("Checking new mods"));
+            if r.off.is_empty() && r.stuck.is_empty() {
+                return Ok(());
+            }
+            let _ = tx.send(News::Do(Box::new(move |a| {
+                a.mods_found(id, r);
+                a.reload_items();
+            })));
+            Err(String::new())
+        }
+    }
+    fn mods_found(&mut self, id: String, r: Report) {
+        if let Some(title) = r.stuck.first() {
+            self.say(format!("{title} looks dangerous and couldn't be switched off. Remove it before you play."));
+        }
+        if !r.off.is_empty() {
+            self.mods.off.extend(r.off.into_iter().map(|(title, why)| (id.clone(), title, why)));
+            self.mods.asking = None;
+            self.open(Sheet::Danger);
+        }
+    }
+    /// The content list was opened: mods nobody named yet are asked about, so that known ones show as known.
+    pub(super) fn name_mods(&mut self, id: &str) {
+        if self.store.settings.scan_mods && self.items.iter().any(|i| i.kind == What::Mod && i.project.is_empty()) && self.mods.named.insert(id.into()) {
+            self.check_updates();
+        }
+    }
+    fn mark_of(&self, i: &Item) -> Option<&Mark> {
+        self.mods.marks.get(&i.file).filter(|_| i.kind == What::Mod && self.mods.marks_of == self.items_of)
+    }
+    /// After a mod's detail line, at `x`.
+    pub(super) fn mod_label(&mut self, u: &mut Ui, i: &Item, x: f32, y: f32) {
+        let t = u.theme;
+        let Some(m) = self.mark_of(i) else { return };
+        let bad = !m.found.danger.is_empty();
+        if m.sha1 == *crate::client::SHA1 {
+            u.text("Part of Overgrove", x, y, 120.0, 13.0, false, t.soft);
+            return;
+        }
+        if !bad && !i.project.is_empty() && i.sha1 == m.sha1 {
+            u.text("On Modrinth", x, y, 120.0, 13.0, false, t.soft);
+            return;
+        }
+        let words = if bad { "Dangerous" } else { "Not known" };
+        let mut tip = if bad { vec![m.found.danger.clone()] } else { m.found.notes.clone() };
+        tip.push(String::new());
+        let tip = format!("{}{NO_PROMISE}", tip.join(". "));
+        let w = u.measure(words, 13.0, bad);
+        let a = r(x - 2.0, y - 2.0, w + 16.0, 21.0);
+        let k = id(&format!("scan {}", i.file));
+        let (hover, ..) = u.hit(k, a);
+        if bad {
+            u.fill(a, 7.0, crate::ui::hex(0xB3261E));
+        }
+        u.text(words, x + 6.0, y, w + 4.0, 13.0, bad, if bad { crate::ui::hex(0xffffff) } else { t.soft });
+        if hover {
+            u.tip(a, &tip);
+        }
+        u.named(k, &format!("{words}. {tip}"));
+        u.focus_ring(k, a, 7.0);
+    }
+    /// True when switching this one on needs a yes first, which is then asked.
+    pub(super) fn ask_before_on(&mut self, i: &Item) -> bool {
+        if !i.off || self.mark_of(i).is_none_or(|m| m.found.danger.is_empty()) {
+            return false;
+        }
+        self.mods.asking = Some(i.clone());
+        self.open(Sheet::Danger);
+        true
+    }
+    pub(super) fn danger_sheet(&mut self, u: &mut Ui, x: f32, y: f32, iw: f32, foot: f32) {
+        let t = u.theme;
+        let half = (iw - 8.0) / 2.0;
+        let (left, right) = (r(x, foot, half, 48.0), r(x + half + 8.0, foot, half, 48.0));
+        if let Some(i) = self.mods.asking.clone() {
+            let why = self.mark_of(&i).map_or(String::new(), |m| m.found.danger.clone());
+            u.block(&format!("{} looks dangerous. {why}. If you switch it on, it can run on this PC the next time you play.", i.title), x, y, iw, 15.0, false, t.ink);
+            if u.button("danger keep", left, Kind::Primary, None, "Keep it off", "", true) {
+                (self.sheet, self.mods.asking) = (None, None);
+            }
+            if u.button("danger on", right, Kind::Danger, None, "Switch it on", "", true) {
+                (self.sheet, self.mods.asking) = (None, None);
+                let Some(of) = self.current().cloned() else { return };
+                if self.in_use(&of.id) {
+                    return;
+                }
+                let place = self.place(&of);
+                if let Some(m) = self.mark_of(&i) {
+                    scan::allow(&place, &m.sha1);
+                }
+                if let Err(e) = place.toggle(&i) {
+                    self.say(e);
+                }
+                self.reload_items();
+            }
+            return;
+        }
+        let Some((id, title, why)) = self.mods.off.first().cloned() else {
+            self.sheet = None;
+            return;
+        };
+        let more = match self.mods.off.len() { 1 => String::new(), n => format!(" {} more after this one.", n - 1) };
+        u.block(&format!("{title} looked dangerous, so Overgrove switched it off. {why}. The file is still in the mods folder.{more}"), x, y, iw, 15.0, false, t.ink);
+        if u.button("danger folder", left, Kind::Quiet, Some("folder"), "Show in folder", "", true) {
+            win::open(&self.store.game_dir(&id).join("mods"));
+        }
+        if u.button("danger keep", right, Kind::Primary, None, "Keep it off", "", true) {
+            self.mods.off.remove(0);
+            if self.mods.off.is_empty() {
+                self.sheet = None;
             }
         }
     }

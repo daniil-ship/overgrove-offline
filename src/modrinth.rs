@@ -394,6 +394,10 @@ impl Place {
         let mut items = self.items();
         for i in items.iter_mut() {
             if let Some(h) = net::sha1_of(&self.path(i)) {
+                // A file that changed since it was named is not that project's file, until Modrinth says so.
+                if !i.sha1.is_empty() && i.sha1 != h {
+                    i.project.clear();
+                }
                 i.sha1 = h;
             }
         }

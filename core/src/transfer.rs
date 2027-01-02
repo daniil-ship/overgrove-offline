@@ -157,7 +157,7 @@ pub fn duplicate(store: &mut Store, id: &str, name: &str, progress: Progress) ->
     let skip = ["instance.json", "server/", "latest.log", "setups/", "hunt.json", "minecraft/logs/", "minecraft/crash-reports/"];
     files.retain(|f| !skip.iter().any(|s| f.rel.starts_with(s)) && !f.rel.ends_with("session.lock"));
     build(store, name, &old.version, old.loader, |i, dir| {
-        let new = Instance { id: i.id.clone(), name: i.name.clone(), last_played: 0, total_seconds: 0, sessions: vec![], days: Default::default(), ..old.clone() };
+        let new = Instance { id: i.id.clone(), name: i.name.clone(), last_played: 0, total_seconds: 0, sessions: vec![], days: Default::default(), parts: Default::default(), ..old.clone() };
         *i = new;
         copy_all(&files, dir, progress)
     })

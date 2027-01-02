@@ -1,4 +1,5 @@
 //! Overgrove installs itself: one file that puts itself in place, and takes itself away again.
+use crate::lang::tf;
 use crate::{config::VERSION, win};
 use std::{env, fs, path::{Path, PathBuf}, process::Command};
 use windows::{
@@ -81,7 +82,7 @@ pub fn install(start_menu: bool, desktop: bool) -> std::result::Result<(), Strin
     }
     let me = env::current_exe().map_err(|e| e.to_string())?;
     let (dir, to) = (dir(), exe());
-    let e = |e: std::io::Error| format!("Overgrove could not be copied to {}: {e}", dir.display());
+    let e = |e: std::io::Error| tf!("Overgrove could not be copied to {0}: {1}", dir.display(), e);
     fs::create_dir_all(&dir).map_err(e)?;
     if !same(&me, &to) {
         let part = to.with_extension("part");
@@ -91,7 +92,7 @@ pub fn install(start_menu: bool, desktop: bool) -> std::result::Result<(), Strin
         }
         fs::rename(&part, &to).map_err(e)?;
     }
-    let bad = |e: windows::core::Error| format!("Overgrove is installed, but Windows refused a shortcut: {}", e.message());
+    let bad = |e: windows::core::Error| tf!("Overgrove is installed, but Windows refused a shortcut: {0}", e.message());
     for (link, want) in links().iter().zip([start_menu, desktop]) {
         if want {
             crate::desktop::shortcut(link, &to, "").map_err(bad)?;
@@ -129,13 +130,13 @@ pub fn refresh() {
     }
 }
 pub fn open_installed() -> std::result::Result<(), String> {
-    Command::new(exe()).arg("--again").env_remove("OVERGROVE_SETUP").spawn().map(|_| ()).map_err(|e| format!("Overgrove is installed, but Windows didn't start it: {e}"))
+    Command::new(exe()).arg("--again").env_remove("OVERGROVE_SETUP").spawn().map(|_| ()).map_err(|e| tf!("Overgrove is installed, but Windows didn't start it: {0}", e))
 }
 
 /// From Windows' list of programs. Worlds are never touched.
 pub fn uninstall(data: &Path) {
     let quiet = env::args().any(|a| a == "--quiet");
-    let ask = HSTRING::from(format!("Remove Overgrove from this PC?\n\nYour worlds, instances and skins stay in\n{}", data.display()));
+    let ask = HSTRING::from(tf!("Remove Overgrove from this PC?\n\nYour worlds, instances and skins stay in\n{0}", data.display()));
     if !quiet && unsafe { MessageBoxW(None, &ask, w!("Uninstall Overgrove"), MB_OKCANCEL | MB_ICONQUESTION) } != IDOK {
         return;
     }

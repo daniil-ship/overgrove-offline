@@ -1,4 +1,5 @@
 //! Settings, accounts, privacy, about, and bug reports.
+use crate::lang::tf;
 use super::*;
 use crate::{config, report, update};
 
@@ -11,11 +12,13 @@ pub enum Part {
     Overgrove,
     About,
 }
-const PRIVACY: [(&str, &str); 7] = [
-    ("Overgrove keeps to this PC", "Your instances, worlds, skins, settings and logs are files in Overgrove's folder. There is no Overgrove server, no account with us, no statistics and no advertising."),
-    ("What it talks to", "Mojang and Microsoft, for the game, for signing in and for the list of your Realms. Fabric, Quilt, Forge and NeoForge, when you use them. Modrinth, when you browse, add or update something. Horizon's library and its files on GitHub, when an instance uses Horizon. Adoptium, when you install its Java. mclo.gs, when you share a log. GitHub, to look for a new Overgrove. The servers you save, to ask who is online. Each of them sees your internet address, as any website does."),
+const PRIVACY: [(&str, &str); 9] = [
+    ("Overgrove keeps to this PC", "Your instances, worlds, skins, settings and logs are files in Overgrove's folder. There is no account with us, no statistics and no advertising. Overgrove's own service, for friends, hears nothing from you until you turn friends on. Mods are checked for malware on this PC, by your antivirus and by Overgrove; Overgrove uploads no files."),
+    ("What it talks to", "Mojang and Microsoft, for the game, for signing in and for the list of your Realms. Fabric, Quilt, Forge and NeoForge, when you use them. Modrinth, when you browse, add or update something, and to recognise mods you added yourself, by their fingerprints. Horizon's library and its files on GitHub, when an instance uses Horizon. Adoptium, when you install its Java. mclo.gs, when you share a log. GitHub, to look for a new Overgrove. The servers you save, to ask who is online. Each of them sees your internet address, as any website does."),
     ("Signing in", "You sign in on Microsoft's own page in your browser, so Overgrove never sees your password. The key it gets back is encrypted by Windows for your user, and removing the account deletes it. Horizon builds for Minecraft 26.3 can only read the sign-in from a file, so it lies in Overgrove's folder for the seconds until the game has started."),
     ("Playing with friends", "A server you start runs on this PC. Friends on the same Wi-Fi connect straight to it. With e4mc they connect through e4mc's service, which then sees your and their network addresses. An invite code holds your server's address, so give it only to people you trust."),
+    ("Friends", "Off until you turn it on in Play with friends. Overgrove's friends service then keeps your player name, your list of friends, when you were last online, which Minecraft version and loader you play, and invites for 30 minutes. Only friends you said yes to see it, and people with your friend code can ask you. Turning it off deletes everything there. What you don't use for 180 days is deleted too. The service runs at Cloudflare, which sees your network address."),
+    ("Worlds you host in turns", "These lie in a folder you choose, such as OneDrive. Everyone with that folder has the whole world and sees the player names of those who hosted it. Overgrove itself sends nothing."),
     ("Discord", "Discord on this PC can show when you are in Overgrove, customizing, or in-game, along with your optional @username. Turn it off under Overgrove."),
     ("Bug reports", "Nothing is sent by itself. A report opens in your browser with your Windows name, keys and network addresses taken out, and you decide whether to post it. Sharing a log uploads it to mclo.gs, cleaned in the same way, where anyone with the link can read it."),
     ("Leaving", "Uninstalling keeps your worlds. To remove everything, uninstall and then delete Overgrove's folder."),
@@ -36,7 +39,7 @@ impl App {
                 self.signin = None;
                 self.accounts = Accounts::open(&self.store.root);
                 self.capes = None;
-                self.say(format!("Signed in as {}.", a.name));
+                self.say(tf!("Signed in as {0}.", a.name));
             }
             SignInStatus::Failed(e) => {
                 self.signin = None;
@@ -78,7 +81,7 @@ impl App {
         let (x, iw) = (v.x + 12.0, v.w - 34.0);
         let mut y = v.y - off;
         u.text("Memory for Minecraft", x, y + 6.0, iw - 180.0, 15.0, true, t.ink);
-        u.text(&format!("This PC has {:.0} GB. Big modpacks need more", win::memory() as f32 / 1024.0), x, y + 27.0, iw - 180.0, 13.0, false, t.soft);
+        u.text(&tf!("This PC has {0} GB. Big modpacks need more", format_args!("{:.0}", win::memory() as f32 / 1024.0)), x, y + 27.0, iw - 180.0, 13.0, false, t.soft);
         let m = self.store.settings.memory_mb;
         let most = win::memory().saturating_sub(2048).max(2048);
         if u.button("less", r(x + iw - 172.0, y + 4.0, 42.0, 42.0), Kind::Quiet, Some("minus"), "", "Less memory", m > 1024) {
@@ -124,6 +127,7 @@ impl App {
         y = self.switches(u, v, y, &[
             ("default fullscreen", "Start Minecraft in full screen", "Applies unless an instance sets its own", s.default_fullscreen),
             ("skin in game", "Show my skin in Minecraft", "Without a sign-in, only you see it", s.skin_in_game),
+            ("scan mods", "Check new mods for malware", "Can't promise that a mod is safe", s.scan_mods),
         ]);
         u.clip_to(None);
         u.set_height("settings game", y - v.y + off);
@@ -224,6 +228,7 @@ impl App {
             }
         }
 
+        y = self.language(u, x, y, iw);
         let s = self.store.settings.clone();
         y = self.switches(u, v, y, &[
             ("borderless", "Borderless window", if s.borderless { "Overgrove's own buttons, in the top row" } else { "The title bar of Windows" }, s.borderless),
@@ -233,6 +238,37 @@ impl App {
         u.clip_to(None);
         u.set_height("settings look", y - v.y + off);
     }
+    fn language(&mut self, u: &mut Ui, x: f32, mut y: f32, iw: f32) -> f32 {
+        let t = u.theme;
+        u.text("Language", x, y + 4.0, iw, 15.0, true, t.ink);
+        let offered = crate::lang::offered();
+        let mut all = vec![("", "Follow Windows"), ("en", "English")];
+        all.extend(offered.iter().map(|(c, l)| (c.as_str(), l.name.as_str())));
+        let mut bx = x;
+        for (code, name) in all {
+            let bw = u.measure(name, 14.0, true) + 28.0;
+            if bx + bw > x + iw + 6.0 {
+                bx = x;
+                y += 42.0;
+            }
+            if self.choice(u, name, r(bx, y + 28.0, bw, 38.0), self.store.settings.language == code) {
+                self.store.settings.language = code.into();
+                self.save();
+                self.apply_language();
+            }
+            bx += bw + 8.0;
+        }
+        y += 74.0;
+        if let Some(l) = crate::lang::code(&self.store.settings.language).and_then(|c| offered.get(&c)) {
+            u.text(&tf!("{0}% of this translation is checked by people", l.checked), x, y, iw, 13.5, false, t.soft);
+            y += 24.0;
+        }
+        let bw = u.button_width("Help translate", false, false);
+        if u.button("help translate", r(x, y, bw, 38.0), Kind::Ghost, None, "Help translate", "", !config::REPOSITORY.is_empty()) {
+            win::browse(&format!("https://github.com/{}/blob/main/TRANSLATING.md", config::REPOSITORY));
+        }
+        y + 54.0
+    }
     fn switches(&mut self, u: &mut Ui, v: Rect, mut y: f32, all: &[(&str, &str, &str, bool)]) -> f32 {
         for &(key, words, more, on) in all {
             if u.switch(key, r(v.x, y, v.w - 10.0, 56.0), words, more, on) {
@@ -240,6 +276,7 @@ impl App {
                 *match key {
                     "default fullscreen" => &mut s.default_fullscreen,
                     "skin in game" => &mut s.skin_in_game,
+                    "scan mods" => &mut s.scan_mods,
                     "borderless" => &mut s.borderless,
                     "recent worlds" => &mut s.show_recent_worlds,
                     "compact instances" => &mut s.compact_instances,
@@ -247,9 +284,12 @@ impl App {
                     "weather" => &mut s.weather,
                     "animals" => &mut s.animals,
                     "trophies" => &mut s.trophies,
+                    "growth" => &mut s.growth,
+                    "seasons" => &mut s.seasons,
                     "performance" => &mut s.performance,
                     "gpu accel" => &mut s.gpu_acceleration,
                     "updates on" => &mut s.updates,
+                    "beta" => &mut s.beta,
                     _ => unreachable!("{key} has no setting"),
                 } = !on;
                 self.save();
@@ -286,10 +326,28 @@ impl App {
         let s = self.store.settings.clone();
         y = self.switches(u, v, y, &[
             ("motion", "Motion", if s.motion { "The world moves" } else { "Everything holds still" }, s.motion),
-            ("weather", "Weather and seasons", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
+            ("weather", "Weather", if s.motion { "Snow, rain and falling petals, by island and time of year" } else { "Needs Motion" }, s.weather),
             ("animals", "Animals", "A few of Minecraft's animals live on your island", s.animals),
             ("trophies", "Trophies", "Things you have done stand on your island", s.trophies),
         ]);
+        let next = if s.growth { self.growth_line() } else { "Hours of play add small things to the island".into() };
+        y = self.switches(u, v, y, &[
+            ("growth", "Island grows with you", &next, s.growth),
+            ("seasons", "Follow the seasons", "Blossom, autumn leaves, snow and holidays, by the date", s.seasons),
+        ]);
+        if s.seasons {
+            u.text("Where you live", x, y + 4.0, iw, 15.0, true, t.ink);
+            let mut tx = x;
+            for (val, label) in [("", "Auto (from Windows)"), ("north", "Northern half"), ("south", "Southern half")] {
+                let bw = u.measure(label, 14.0, true) + 28.0;
+                if self.choice(u, label, r(tx, y + 28.0, bw, 38.0), self.store.settings.hemisphere == val) {
+                    self.store.settings.hemisphere = val.into();
+                    self.save();
+                }
+                tx += bw + 8.0;
+            }
+            y += 80.0;
+        }
         u.clip_to(None);
         u.set_height("settings island", y - v.y + off);
     }
@@ -305,7 +363,14 @@ impl App {
             ("performance", "Performance mode", if s.performance { "No island. Overgrove uses next to nothing while you leave it alone" } else { "Turn on to hide the island and use less of this PC" }, s.performance),
             ("gpu accel", "Use the graphics card", if s.gpu_acceleration { "Turn off only if Overgrove looks broken" } else { "The processor draws everything, which is slower" }, s.gpu_acceleration),
             ("updates on", "Look for updates to Overgrove", "Once each time it opens", s.updates),
+            ("beta", "Get beta versions", "New things early, with more bugs.", s.beta),
         ]);
+        if s.beta != self.store.settings.beta {
+            self.newer = self.newer.take().filter(|n| !s.beta || !update::is_beta(&n.version));
+            self.look_for_update(false);
+        }
+        y = self.cloud_settings(u, x, y, iw);
+        y = self.proxy_rows(u, x, y, iw);
         if !config::DISCORD_APP.is_empty() {
             u.text("Show in Discord", x, y + 10.0, iw, 15.0, true, t.ink);
             let mut bx = x;
@@ -326,6 +391,76 @@ impl App {
         u.clip_to(None);
         u.set_height("settings overgrove", y - v.y + off);
     }
+    fn proxy_rows(&mut self, u: &mut Ui, x: f32, mut y: f32, iw: f32) -> f32 {
+        let t = u.theme;
+        u.text("Proxy", x, y + 10.0, iw, 15.0, true, t.ink);
+        y += 32.0;
+        y += u.block("For Overgrove's own downloads, updates and sign-in. Playing on servers doesn't go through it.", x, y, iw, 13.0, false, t.soft) + 8.0;
+        let mut now = self.store.settings.proxy.clone();
+        let mut bx = x;
+        for (mode, label) in [("", "Off"), ("windows", "Windows' own"), ("address", "Address")] {
+            let bw = u.measure(label, 15.0, true) + 28.0;
+            if self.choice(u, label, r(bx, y, bw, 38.0), now.mode == mode) {
+                now.mode = mode.into();
+            }
+            bx += bw + 8.0;
+        }
+        y += 46.0;
+        let mut form = std::mem::take(&mut self.proxy_form);
+        if now.mode == "address" {
+            if !form.filled {
+                form.filled = true;
+                form.address.set(&now.address);
+                form.user.set(&now.user);
+                form.password.secret = true;
+            }
+            u.field("proxy address", r(x, y, iw, 44.0), &mut form.address, "Address, such as proxy.school:3128", None);
+            now.address = form.address.text.trim().into();
+            y += 50.0;
+            let half = (iw - 8.0) / 2.0;
+            u.field("proxy user", r(x, y, half, 44.0), &mut form.user, "Name (optional)", None);
+            now.user = form.user.text.trim().into();
+            let typed = form.password.text.clone();
+            let hint = if now.password.is_empty() { "Password (optional)" } else { "Password saved" };
+            u.field("proxy password", r(x + half + 8.0, y, half, 44.0), &mut form.password, hint, None);
+            if form.password.text != typed {
+                match overgrove_core::proxy::seal(&form.password.text) {
+                    Some(sealed) => now.password = sealed,
+                    None => self.say("Windows couldn't encrypt the password."),
+                }
+            }
+            // A password belongs to a name.
+            if now.user.is_empty() && !self.store.settings.proxy.user.is_empty() {
+                now.password.clear();
+                form.password.set("");
+            }
+            y += 50.0;
+        }
+        if now != self.store.settings.proxy {
+            overgrove_core::proxy::set(&now);
+            self.store.settings.proxy = now;
+            form.result = None;
+            self.save();
+        }
+        if !self.store.settings.proxy.mode.is_empty() {
+            let bw = u.button_width("Test", false, false);
+            let test = u.button("test proxy", r(x, y, bw, 40.0), Kind::Quiet, None, "Test", "", !form.testing);
+            let (words, colour) = match &form.result {
+                _ if form.testing => ("Testing", t.soft),
+                Some(Ok(())) => ("The connection works.", t.ink),
+                Some(Err(e)) => (e.as_str(), t.bad),
+                None => ("", t.soft),
+            };
+            let h = u.block(words, x + bw + 12.0, y + 11.0, iw - bw - 12.0, 14.0, false, colour);
+            if test {
+                (form.testing, form.result) = (true, None);
+                self.later(overgrove_core::proxy::test, |a, r| (a.proxy_form.testing, a.proxy_form.result) = (false, Some(r)));
+            }
+            y += (h + 22.0).max(48.0);
+        }
+        self.proxy_form = form;
+        y
+    }
     fn accounts_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
         let (x, iw) = (v.x + 12.0, v.w - 24.0);
@@ -339,14 +474,14 @@ impl App {
                     let (hover, _, chosen) = u.hit(k, cb);
                     u.fill(cb, 18.0, if hover { t.hover } else { t.sunk });
                     u.centred(&code, cb, 32.0, true, t.ink);
-                    u.named(k, &format!("Copy sign-in code {code}"));
+                    u.named(k, &tf!("Copy sign-in code {0}", code));
                     u.focus_ring(k, cb, 18.0);
                     if hover {
                         u.tip(cb, "Click to copy code");
                     }
                     if chosen {
                         win::copy(&code);
-                        self.say(format!("Copied {code} to clipboard."));
+                        self.say(tf!("Copied {0} to clipboard.", code));
                     }
                     y += 90.0;
                     let half = (iw - 8.0) / 2.0;
@@ -389,7 +524,7 @@ impl App {
                 }
                 self.capes = None;
             }
-            if u.button(&format!("forget {}", a.id), r(b.x + b.w - 50.0, y + 9.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", &format!("Remove {}", a.name), true) {
+            if u.button(&format!("forget {}", a.id), r(b.x + b.w - 50.0, y + 9.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", &tf!("Remove {0}", a.name), true) {
                 if let Err(e) = self.accounts.remove(&a.id) {
                     self.say(e);
                 }
@@ -435,12 +570,12 @@ impl App {
         let mut y = v.y + 4.0 - off;
         u.icon("mark", x, y, 44.0, t.ink);
         u.text("Overgrove", x + 58.0, y + 1.0, iw, 20.0, true, t.ink);
-        u.text(&format!("Version {}", config::VERSION), x + 58.0, y + 26.0, iw, 14.0, false, t.soft);
+        u.text(&tf!("Version {0}", config::VERSION), x + 58.0, y + 26.0, iw, 14.0, false, t.soft);
         y += 66.0;
         let public = !config::REPOSITORY.is_empty();
         match self.newer.clone() {
             Some(n) => {
-                if u.button("update now", r(x, y, iw, 48.0), Kind::Primary, Some("sync"), &format!("Update to {}", n.version), "", !self.busy("update")) {
+                if u.button("update now", r(x, y, iw, 48.0), Kind::Primary, Some("sync"), &tf!("Update to {0}", update::label(&n.version)), "", !self.busy("update")) {
                     self.update_now(n);
                 }
             }
@@ -463,6 +598,11 @@ impl App {
             u.text(head, x, y, iw, 15.0, true, t.ink);
             y += 24.0 + u.block(words, x, y + 22.0, iw, 14.0, false, t.soft) + 16.0;
         }
+        let people = crate::lang::people();
+        if !people.is_empty() {
+            u.text("Translated by", x, y, iw, 15.0, true, t.ink);
+            y += 24.0 + u.block(&people.join(", "), x, y + 22.0, iw, 14.0, false, t.soft) + 16.0;
+        }
         y += u.block("Open source under the GNU GPL, version 3. The Inter typeface is under the SIL Open Font License. Forge is made by LexManos, who takes support at patreon.com/LexManos.\n\nNot an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Minecraft's textures are Mojang's and come from Mojang's own files.", x, y, iw, 13.0, false, t.soft) + 12.0;
         u.clip_to(None);
         u.set_height("settings about", y - v.y + off);
@@ -484,7 +624,7 @@ impl App {
         if u.switch("with log", r(x - 12.0, y + 56.0, iw + 24.0, 46.0), "Include the end of the log", "", self.with_log) {
             self.with_log ^= true;
         }
-        let about = self.current().map_or("No instance chosen".into(), |i| format!("{}, {} mods", describe(i), self.items.len()));
+        let about = self.current().map_or("No instance chosen".into(), |i| tf!("{0}, {1} mods", describe(i), self.items.len()));
         let body = report::write(&self.what.text, &about, if self.with_log { &self.report_log } else { "" });
         let v = r(x, y + 112.0, iw, foot - y - 128.0);
         u.fill(v, 14.0, t.sunk);
@@ -508,10 +648,11 @@ impl App {
     }
 
     pub(super) fn look_for_update(&mut self, asked: bool) {
-        self.later(update::look, move |a, r| match r {
+        let beta = self.store.settings.beta;
+        self.later(move || update::look(beta), move |a, r| match r {
             Ok(Some(n)) => {
                 if !asked {
-                    a.say(format!("Overgrove v{} is ready. Click Update in the top bar to install it.", n.version));
+                    a.say(tf!("Overgrove v{0} is ready. Click Update in the top bar to install it.", update::label(&n.version)));
                 }
                 a.newer = Some(n);
             }
@@ -529,7 +670,7 @@ impl App {
             return;
         }
         let dir = self.store.root.join("cache");
-        self.job("update", &format!("Overgrove {}", n.version), move |tick| update::fetch(&n, &dir, tick), |a, file| {
+        self.job("update", &format!("Overgrove {}", update::label(&n.version)), move |tick| update::fetch(&n, &dir, tick), |a, file| {
             // A game may have been started while it downloaded: restarting now would cut it off.
             if a.launch.is_some() || !a.background_runs.is_empty() {
                 a.say("The update is downloaded. Close the game, then press Update again.");
@@ -544,4 +685,15 @@ impl App {
             }
         });
     }
+}
+
+/// The proxy's boxes as they are being typed in.
+#[derive(Default)]
+pub struct ProxyForm {
+    filled: bool,
+    address: Field,
+    user: Field,
+    password: Field,
+    result: Option<Result<(), String>>,
+    testing: bool,
 }

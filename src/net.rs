@@ -1,12 +1,13 @@
 //! Small requests to Modrinth and Mojang, and pictures from them.
+use crate::lang::tf;
 use crate::tex::Image;
+use overgrove_core::proxy::{self, Agents};
 use serde::de::DeserializeOwned;
 use sha1::{Digest, Sha1};
 use std::{
     fs,
     io::{Read, Write},
     path::Path,
-    sync::OnceLock,
     time::Duration,
 };
 use ureq::{
@@ -14,47 +15,45 @@ use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
 };
 
-fn agent() -> &'static Agent {
-    static A: OnceLock<Agent> = OnceLock::new();
-    A.get_or_init(|| {
+fn agent() -> Agent {
+    static A: Agents = Agents::new(|| {
         Agent::config_builder()
             .user_agent(concat!("Overgrove/", env!("CARGO_PKG_VERSION")))
             .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(Duration::from_secs(20)))
             .timeout_recv_body(Some(Duration::from_secs(600)))
-            .build()
-            .into()
-    })
+    });
+    A.get()
 }
 fn why(host: &str, e: ureq::Error) -> String {
     match e {
-        ureq::Error::StatusCode(404) => format!("{host} doesn't have that."),
-        ureq::Error::StatusCode(429) => format!("{host} asks us to slow down. Try again in a minute."),
-        ureq::Error::StatusCode(c) => format!("{host} answered with an error ({c}). Try again later."),
-        _ => format!("Couldn't reach {host}. Check your internet connection."),
+        ureq::Error::StatusCode(404) => tf!("{0} doesn't have that.", host),
+        ureq::Error::StatusCode(429) => tf!("{0} asks us to slow down. Try again in a minute.", host),
+        ureq::Error::StatusCode(c) => tf!("{0} answered with an error ({1}). Try again later.", host, c),
+        _ => proxy::failed().map_or_else(|| tf!("Couldn't reach {0}. Check your internet connection.", host), String::from),
     }
 }
 fn host(url: &str) -> &'static str {
-    if url.contains("modrinth.com") { "Modrinth" } else if url.contains("github") { "GitHub" } else { "Mojang" }
+    if url.contains("modrinth.com") { "Modrinth" } else if url.contains("github") { "GitHub" } else if !crate::config::FRIENDS.is_empty() && url == crate::config::FRIENDS { "the friends service" } else { "Mojang" }
 }
 pub fn bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     let mut r = agent().get(url).call().map_err(|e| why(host(url), e))?;
     r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| why(host(url), e))
 }
 pub fn json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
-    serde_json::from_slice(&bytes(url, 24 << 20)?).map_err(|_| format!("{} sent an answer Overgrove doesn't understand.", host(url)))
+    serde_json::from_slice(&bytes(url, 24 << 20)?).map_err(|_| tf!("{0} sent an answer Overgrove doesn't understand.", host(url)))
 }
 pub fn post<T: DeserializeOwned>(url: &str, body: &serde_json::Value) -> Result<T, String> {
     let mut r = agent().post(url).header("Content-Type", "application/json").send(body.to_string()).map_err(|e| why(host(url), e))?;
     let b = r.body_mut().with_config().limit(24 << 20).read_to_vec().map_err(|e| why(host(url), e))?;
-    serde_json::from_slice(&b).map_err(|_| format!("{} sent an answer Overgrove doesn't understand.", host(url)))
+    serde_json::from_slice(&b).map_err(|_| tf!("{0} sent an answer Overgrove doesn't understand.", host(url)))
 }
 pub fn post_form<T: DeserializeOwned>(url: &str, fields: &[(&str, &str)]) -> Result<T, String> {
     let body: String = fields.iter().map(|(k, v)| format!("{}={}", escape(k), escape(v))).collect::<Vec<_>>().join("&");
     let mut r = agent().post(url).header("Content-Type", "application/x-www-form-urlencoded").send(body).map_err(|e| why(host(url), e))?;
     let b = r.body_mut().with_config().limit(4 << 20).read_to_vec().map_err(|e| why(host(url), e))?;
-    serde_json::from_slice(&b).map_err(|_| format!("{} sent an answer Overgrove doesn't understand.", host(url)))
+    serde_json::from_slice(&b).map_err(|_| tf!("{0} sent an answer Overgrove doesn't understand.", host(url)))
 }
 /// Text for the part of a URL after the question mark.
 pub fn escape(s: &str) -> String {
@@ -62,7 +61,7 @@ pub fn escape(s: &str) -> String {
 }
 /// Straight to disk, checked, and only then given its real name. `tick` gets the bytes so far and may stop it.
 pub fn download(url: &str, to: &Path, sha1: &str, tick: &dyn Fn(u64) -> bool) -> Result<(), String> {
-    let disk = |e: std::io::Error| format!("Couldn't save {}: {e}", to.display());
+    let disk = |e: std::io::Error| tf!("Couldn't save {0}: {1}", to.display(), e);
     if let Some(d) = to.parent() {
         fs::create_dir_all(d).map_err(disk)?;
     }
@@ -73,7 +72,7 @@ pub fn download(url: &str, to: &Path, sha1: &str, tick: &dyn Fn(u64) -> bool) ->
         let (mut body, mut f, mut h) = (r.body_mut().as_reader(), fs::File::create(&part).map_err(disk)?, Sha1::new());
         let (mut buf, mut n) = (vec![0; 64 << 10], 0);
         loop {
-            let k = body.read(&mut buf).map_err(|_| format!("The download from {} broke off. Try again.", host(url)))?;
+            let k = body.read(&mut buf).map_err(|_| tf!("The download from {0} broke off. Try again.", host(url)))?;
             if k == 0 {
                 break;
             }
@@ -168,11 +167,11 @@ pub fn skin_of(player: &str) -> Result<(String, Vec<u8>), String> {
     if player.is_empty() || player.len() > 25 || !player.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("Player names have only letters, numbers and underscores.".into());
     }
-    let id: Id = json(&format!("https://api.mojang.com/users/profiles/minecraft/{player}")).map_err(|e| if e.contains("doesn't have") { format!("No player is called {player}.") } else { e })?;
+    let id: Id = json(&format!("https://api.mojang.com/users/profiles/minecraft/{player}")).map_err(|e| if e.contains("doesn't have") { tf!("No player is called {0}.", player) } else { e })?;
     let p: Profile = json(&format!("https://sessionserver.mojang.com/session/minecraft/profile/{}", escape(&id.id)))?;
     let v = p.properties.into_iter().find(|p| p.name == "textures").map(|p| base64(&p.value)).unwrap_or_default();
     let v: serde_json::Value = serde_json::from_slice(&v).unwrap_or_default();
-    let url = v["textures"]["SKIN"]["url"].as_str().ok_or(format!("{} wears one of the default skins.", id.name))?;
+    let url = v["textures"]["SKIN"]["url"].as_str().ok_or(tf!("{0} wears one of the default skins.", id.name))?;
     let file = url.rsplit('/').next().filter(|f| f.chars().all(|c| c.is_ascii_hexdigit())).ok_or("Mojang sent an odd skin address.")?;
     Ok((id.name, bytes(&format!("https://textures.minecraft.net/texture/{file}"), 1 << 20)?))
 }

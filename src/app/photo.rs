@@ -1,5 +1,6 @@
 //! Photo mode: the interface goes away, the player poses, and the view is saved as a large picture.
 //! The camera and the pose live in `scene.rs`, the offscreen drawing in `gfx.rs`.
+use crate::lang::tf;
 use super::{App, News};
 use crate::{gfx::Gfx, life::Fall, scene::Cam, ui::*, win};
 use std::path::{Path, PathBuf};
@@ -253,7 +254,7 @@ impl App {
                 Some(p) => p.saved = Some(to),
                 None => self.say("Photo saved to Pictures."),
             },
-            Err(e) => self.say(format!("The photo was not saved: {e}. Check free disk space and try again.")),
+            Err(e) => self.say(tf!("The photo was not saved: {0}. Check free disk space and try again.", e)),
         }
     }
 

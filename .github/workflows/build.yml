@@ -28,6 +28,7 @@ jobs:
         env:
           OVERGROVE_MICROSOFT_APP: ${{ secrets.OVERGROVE_MICROSOFT_APP }}
           OVERGROVE_DISCORD_APP: ${{ secrets.OVERGROVE_DISCORD_APP }}
+          OVERGROVE_FRIENDS: ${{ vars.OVERGROVE_FRIENDS }}
       - run: Copy-Item target/x86_64-pc-windows-msvc/release/overgrove.exe Overgrove.exe
       - uses: actions/upload-artifact@v4
         with:
@@ -46,7 +47,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Overgrove
-      - run: gh release create $env:TAG Overgrove.exe --repo $env:REPO --title "Overgrove $env:TAG" --notes-file NEWS.md
+      # A tag with a hyphen, such as v0.3.0-beta.2, is a beta: a pre-release that never counts as the latest.
+      - run: |
+          $beta = $env:TAG.Contains('-')
+          $title = ("Overgrove $env:TAG" -replace '-beta\.?', ' Beta ').Trim()
+          $extra = if ($beta) { '--prerelease', '--latest=false' } else { @() }
+          gh release create $env:TAG Overgrove.exe --repo $env:REPO --title $title --notes-file NEWS.md @extra
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

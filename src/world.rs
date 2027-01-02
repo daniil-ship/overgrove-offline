@@ -2,6 +2,7 @@
 //!
 //! A vertex is 16 bytes. Positions are whole 1/256ths of a block, so neighbouring blocks share exact corners
 //! and no gap can open between them.
+use crate::lang::tf;
 use std::collections::HashMap;
 
 #[repr(C)]
@@ -700,11 +701,18 @@ fn generate(name: &str) -> World {
     w
 }
 
+/// A block's name picks a picture file, and islands come from strangers: a name that is a path would open any file, also on another computer.
+fn block_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = <String as serde::Deserialize>::deserialize(d)?;
+    Ok(if s.len() > 64 || s.contains(['/', '\\', ':', '.']) { "stone".into() } else { s })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IslandEdit {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    #[serde(deserialize_with = "block_name")]
     pub block: String,
 }
 
@@ -969,8 +977,223 @@ pub fn room(tiles: &mut Tiles) -> Mesh {
     island_with_edits("", &blocks, true, tiles).land
 }
 
+/// A key of one of the six islands, such as "forest~320", names the biome and then how it is dressed.
+pub fn base(key: &str) -> &str {
+    key.split('~').next().unwrap_or(key)
+}
+/// Adds how it is dressed to a biome's name: steps grown, season and event. A plain summer island keeps its name.
+pub fn dress_key(key: &mut String, stage: u8, season: u8, event: u8) {
+    if (stage, season, event) != (0, 1, 0) {
+        key.extend(['~', (b'0' + stage) as char, (b'0' + season) as char, (b'0' + event) as char]);
+    }
+}
+/// The first block round `near` where `wide` by `deep` level, empty ground lies, clear of the portal and the player.
+fn room_for(w: &World, near: [i32; 2], [wide, deep]: [i32; 2]) -> Option<[i32; 3]> {
+    let open = |x, y, z| matches!(w.kind(x, y, z), None | Some(Kind::Cross | Kind::Flat));
+    let mut all: Vec<[i32; 2]> = (-11..=11).flat_map(|x| (-11..=11).map(move |z| [x, z])).collect();
+    all.sort_by_key(|p| ((p[0] - near[0]).pow(2) + (p[1] - near[1]).pow(2), p[1], p[0]));
+    all.into_iter().find_map(|[x0, z0]| {
+        let y = w.floor(x0, z0);
+        let fits = (x0..x0 + wide).all(|x| {
+            (z0..z0 + deep).all(|z| {
+                let portal = (-2..=3).contains(&x) && (-6..=1).contains(&z);
+                !portal && x.abs().max(z.abs()) > 1 && w.solid(x, y - 1, z) && (y..y + 3).all(|y| open(x, y, z))
+            })
+        });
+        (fits && y > -3).then_some([x0, y, z0])
+    })
+}
+/// Puts these blocks, given from the spot's corner, on the first free spot round `near`.
+fn build(w: &mut World, near: [i32; 2], size: [i32; 2], blocks: &[([i32; 3], &str)]) {
+    if let Some([x, y, z]) = room_for(w, near, size) {
+        // Grass and petals under it go.
+        for dx in 0..size[0] {
+            for dz in 0..size[1] {
+                w.set(x + dx, y, z + dz, 0);
+            }
+        }
+        for &([dx, dy, dz], block) in blocks {
+            let id = match block {
+                "post" => w.id("oak_planks_post", Kind::Post, "oak_planks", ""),
+                "cobweb" => w.id("cobweb", Kind::Cross, "", ""),
+                "jack" => w.id("jack_o_lantern", Kind::Cube, "pumpkin_top", "pumpkin_top"),
+                "cake" => w.id("cake_side", Kind::Cube, "cake_top", "cake_bottom"),
+                _ => palette_block(w, block),
+            };
+            w.set(x + dx, y + dy, z + dz, id);
+        }
+    }
+}
+/// Planks from the rim out over the water, or over nothing, as far as there is room.
+fn dock(w: &mut World) {
+    let open = |w: &World, x, z| matches!(w.kind(x, -1, z), None | Some(Kind::Water)) && (0..2).all(|y| w.at(x, y, z) == 0);
+    let spot = (2..=12).flat_map(|z| (-12..=12).map(move |x: i32| [x, z])).filter(|&[x, z]| x.abs() > 3 && w.solid(x, -1, z) && (1..=3).all(|k| (0..2).all(|dx| open(w, x + dx, z + k)))).min_by_key(|&[x, z]| ((x - 7).abs() + (z - 5).abs(), z, x));
+    let Some([x, z]) = spot else { return };
+    let (plank, lamp, post) = (w.cube("oak_planks"), w.id("lantern", Kind::Lantern, "", ""), w.id("oak_planks_post", Kind::Post, "oak_planks", ""));
+    for dz in 1..=3 {
+        for dx in 0..2 {
+            w.falls.retain(|f| (f[0], f[1]) != (x + dx, z + dz));
+            w.set(x + dx, -1, z + dz, plank);
+        }
+    }
+    w.set(x, 0, z + 3, post);
+    w.set(x, 1, z + 3, lamp);
+}
+/// The first `stage` of `life::STEPS`. Each takes the ground the ones before it left, so none ever moves.
+fn grow(w: &mut World, stage: u8) {
+    for step in 0..stage {
+        match step {
+            0 => build(w, [-5, 4], [3, 2], &[([0, 0, 0], "pink_tulip"), ([1, 0, 0], "cornflower"), ([2, 0, 0], "oxeye_daisy"), ([0, 0, 1], "allium"), ([1, 0, 1], "poppy"), ([2, 0, 1], "dandelion")]),
+            1 => {
+                for near in [[-3, 3], [-3, 6], [3, 4]] {
+                    build(w, near, [1, 1], &[([0, 0, 0], "post"), ([0, 1, 0], "lantern")]);
+                }
+            }
+            2 => build(w, [5, -1], [3, 2], &[([0, 0, 0], "campfire"), ([2, 0, 0], "oak_log"), ([0, 0, 1], "oak_log")]),
+            3 => {
+                let mut blocks: Vec<([i32; 3], &str)> = (0..3).map(|y| ([1, y, 1], "birch_log")).collect();
+                blocks.extend((0..9).filter(|n| *n != 4).map(|n| ([n % 3, 2, n / 3], "birch_leaves")));
+                blocks.extend([[1, 3, 1], [0, 3, 1], [2, 3, 1], [1, 3, 0], [1, 3, 2]].map(|p| (p, "birch_leaves")));
+                build(w, [-8, 2], [3, 3], &blocks);
+            }
+            4 => dock(w),
+            5 => build(w, [3, 2], [2, 2], &[([0, 0, 0], "hay_block"), ([1, 0, 0], "red_wool"), ([0, 0, 1], "flower_pot")]),
+            6 => build(w, [-6, -1], [3, 2], &[([0, 0, 0], "pumpkin"), ([2, 0, 0], "melon"), ([1, 0, 0], "sweet_berry_bush_stage3"), ([0, 0, 1], "sweet_berry_bush_stage3"), ([2, 0, 1], "composter_side")]),
+            _ => build(w, [-9, -3], [1, 1], &[([0, 0, 0], "stone_bricks"), ([0, 1, 0], "stone_bricks"), ([0, 2, 0], "stone_bricks"), ([0, 3, 0], "sea_lantern"), ([0, 4, 0], "lantern")]),
+        }
+    }
+}
+/// Halloween, Christmas and New Year put a few things on the island for their days.
+fn celebrate(w: &mut World, event: u8) {
+    match event {
+        1 => {
+            build(w, [4, 3], [2, 2], &[([0, 0, 0], "jack"), ([1, 0, 0], "pumpkin"), ([1, 1, 0], "jack"), ([0, 0, 1], "cobweb")]);
+            build(w, [-4, 2], [1, 1], &[([0, 0, 0], "jack")]);
+            build(w, [6, -3], [1, 1], &[([0, 0, 0], "jack")]);
+        }
+        2 => {
+            let mut blocks: Vec<([i32; 3], &str)> = vec![([2, 0, 2], "spruce_log"), ([2, 1, 2], "spruce_log"), ([2, 4, 2], "spruce_leaves"), ([2, 5, 2], "glowstone")];
+            for (y, r) in [(1, 2i32), (2, 1), (3, 1)] {
+                for dx in -r..=r {
+                    for dz in -r..=r {
+                        if dx.abs() + dz.abs() <= r + 1 && (y > 1 || (dx, dz) != (0, 0)) {
+                            let lit = (dx * 3 + dz * 5 + y).rem_euclid(7);
+                            blocks.push(([2 + dx, y, 2 + dz], match lit { 0 => "red_wool", 1 => "glowstone", _ => "spruce_leaves" }));
+                        }
+                    }
+                }
+            }
+            build(w, [5, 1], [5, 5], &blocks);
+            build(w, [4, 4], [3, 1], &[([0, 0, 0], "red_wool"), ([2, 0, 0], "lime_wool")]);
+        }
+        3 => {
+            build(w, [4, 3], [1, 1], &[([0, 0, 0], "cake")]);
+            for (near, wool) in [([-4, 3], "yellow_wool"), ([5, 5], "red_wool"), ([-6, -2], "light_blue_wool")] {
+                build(w, near, [1, 1], &[([0, 0, 0], "post"), ([0, 1, 0], "post"), ([0, 2, 0], wool), ([0, 3, 0], "lantern")]);
+            }
+        }
+        _ => {}
+    }
+}
+/// Spring blossom, autumn colours and winter snow. Sand, sculk and what is green all year stay as they are.
+fn tint_season(w: &mut World, biome: &str, season: u8) {
+    use Kind::*;
+    if matches!(biome, "desert" | "deep" | "snow") {
+        return;
+    }
+    let tops = |w: &World, x, z| (LOW..=HIGH).rev().find(|&y| w.at(x, y, z) != 0);
+    match season {
+        // Blossom on some of the oaks, and more flowers.
+        0 => {
+            let (blossom, petals) = (w.id("cherry_leaves", Leaves, "", ""), w.id("pink_petals", Flat, "", ""));
+            let tulip = w.id("pink_tulip", Cross, "", "");
+            for x in -R..=R {
+                for z in -R..=R {
+                    for y in 0..=HIGH {
+                        let leaf = w.kind(x, y, z) == Some(Leaves) && w.types[w.at(x, y, z) as usize].side.starts_with("oak_leaves");
+                        if leaf && hash(x / 2, y / 2, z / 2) > 0.62 {
+                            w.set(x, y, z, blossom);
+                        }
+                    }
+                    if let Some(y) = tops(w, x, z).filter(|&y| y >= -1 && w.solid(x, y, z) && biome != "reef") {
+                        let r = hash(x, 31, z);
+                        if r > 0.94 {
+                            w.put(x, y + 1, z, if r > 0.97 { tulip } else { petals });
+                        }
+                    }
+                }
+            }
+        }
+        // The same pictures in other colours.
+        2 => {
+            let grass = ["grass_block_top@b0a24a", "grass_block_side@b0a24a"];
+            let new: Vec<u8> = (0..w.types.len() as u8)
+                .map(|i| {
+                    let side = w.types[i as usize].side.clone();
+                    if side.starts_with("grass_block_side@") && biome != "cherry" {
+                        w.id(grass[1], Cube, grass[0], "dirt")
+                    } else if side.starts_with("short_grass@") {
+                        w.id("short_grass@b0a24a", Cross, "", "")
+                    } else {
+                        i
+                    }
+                })
+                .collect();
+            let leaves = ["oak_leaves@d9861f", "oak_leaves@c4501d", "oak_leaves@d8ac26", "birch_leaves@e0b52a"].map(|n| w.id(n, Leaves, "", ""));
+            for x in -R..=R {
+                for z in -R..=R {
+                    for y in LOW..=HIGH {
+                        let id = w.at(x, y, z);
+                        if id == 0 {
+                            continue;
+                        }
+                        let side = &w.types[id as usize].side;
+                        let to = if side.starts_with("oak_leaves") {
+                            leaves[(hash(x / 3, 7, z / 3) * 2.99) as usize]
+                        } else if side.starts_with("birch_leaves") {
+                            leaves[3]
+                        } else {
+                            new.get(id as usize).copied().unwrap_or(id)
+                        };
+                        w.set(x, y, z, to);
+                    }
+                }
+            }
+        }
+        3 if biome != "reef" => {
+            let cap = w.id("snow", Flat, "", "");
+            for x in -R..=R {
+                for z in -R..=R {
+                    // The portal's floor stays swept.
+                    if (-2..=3).contains(&x) && (-6..=1).contains(&z) {
+                        continue;
+                    }
+                    if let Some(y) = tops(w, x, z).filter(|&y| matches!(w.kind(x, y, z), Some(Cube | Leaves))) {
+                        if hash(x, 41, z) > 0.12 {
+                            w.put(x, y + 1, z, cap);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+/// Dresses one of the six islands as the tail of its key says.
+fn dress(w: &mut World, biome: &str, tail: &str) {
+    let mut digits = tail.bytes().map(|b| b.wrapping_sub(b'0'));
+    let [stage, season, event] = [0; 3].map(|_| digits.next().unwrap_or(0));
+    grow(w, stage.min(8));
+    celebrate(w, event);
+    tint_season(w, biome, season);
+}
+
 pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles: &mut Tiles) -> Island {
+    let (biome, tail) = biome.split_once('~').unwrap_or((biome, ""));
     let mut w = if replace { World::empty() } else { generate(biome) };
+    if !tail.is_empty() && !replace {
+        dress(&mut w, biome, tail);
+    }
     apply_edits(&mut w, edits);
     let tops = (-R..=R).flat_map(|z| (-R..=R).map(move |x| (x, z))).map(|(x, z)| (LOW..=HIGH).rev().find(|y| w.at(x, *y, z) != 0).map_or(LOW, |y| y + 1) as i8).collect();
     let mut out = Island { ground: Ground::of(&w), tops, ..Default::default() };
@@ -1110,7 +1333,7 @@ pub fn island_with_edits(biome: &str, edits: &[IslandEdit], replace: bool, tiles
 }
 
 pub fn water_colour(biome: &str) -> [f32; 3] {
-    match biome {
+    match base(biome) {
         "cherry" => [0.365, 0.718, 0.937],
         "reef" => [0.263, 0.835, 0.933],
         _ => [0.29, 0.525, 0.918],
@@ -1118,7 +1341,7 @@ pub fn water_colour(biome: &str) -> [f32; 3] {
 }
 
 pub fn encode_share_code(file: &IslandFile) -> Result<String, String> {
-    let json = serde_json::to_vec(file).map_err(|e| format!("Could not encode island: {e}"))?;
+    let json = serde_json::to_vec(file).map_err(|e| tf!("Could not encode island: {0}", e))?;
     Ok(format!("OG1:{}", letters(&json)))
 }
 /// Base64 that survives chats and links; `net::base64` reads it back.
@@ -1202,6 +1425,39 @@ mod tests {
     }
 
     #[test]
+    fn a_dressed_island_grows_and_never_flickers() {
+        let (mut bad, mut grown) = (vec![], String::from("forest"));
+        dress_key(&mut grown, 0, 1, 0);
+        assert_eq!(grown, "forest");
+        for name in ["forest", "cherry", "desert", "reef", "deep", "snow"] {
+            // Every step shows, on every island.
+            let mut before = generate(name);
+            for stage in 1..=8 {
+                let mut after = generate(name);
+                grow(&mut after, stage);
+                let count = |w: &World| w.cells.iter().filter(|c| **c != 0).count();
+                if after.cells == before.cells || count(&after) + 12 < count(&before) {
+                    bad.push(format!("{name}: step {stage} found no room"));
+                }
+                before = after;
+            }
+            for (season, event) in [(0, 0), (2, 1), (3, 2), (3, 3)] {
+                let mut key = name.to_string();
+                dress_key(&mut key, 8, season, event);
+                let i = island(&key, &mut Tiles::default());
+                let s = shared(&i.land);
+                if !s.is_empty() {
+                    bad.push(format!("{key}: {} {:?}", s.len(), &s[..s.len().min(6)]));
+                }
+                if crate::trophies::place(0x7FFF, &i.ground, [0, 0], &[[4, 3]]).len() != 15 {
+                    bad.push(format!("{key}: no room for the trophies"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
     fn blocks_keep_their_shape_and_plants_their_distance() {
         // A chest and a layer of snow wear the same pictures as planks and the snow block.
         let mut w = World::empty();
@@ -1251,6 +1507,10 @@ mod tests {
 
         let code = encode_share_code(&f).unwrap();
         assert!(code.starts_with("OG1:"));
+        for name in [r"\\\\host\\share\\x", "../x", "C:x"] {
+            let sly = serde_json::from_str::<IslandEdit>(&format!(r#"{{"x":0,"y":0,"z":0,"block":"{name}"}}"#)).unwrap();
+            assert_eq!(sly.block, "stone");
+        }
         let decoded = decode_share_code(&code).unwrap();
         assert_eq!(decoded.biome, f.biome);
         assert_eq!(decoded.spawn, f.spawn);

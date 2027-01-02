@@ -1,4 +1,5 @@
 //! Work off the main thread: quick questions, queued jobs with progress, and pictures.
+use crate::lang::tf;
 use super::*;
 use crate::{net, tex::Image};
 use std::{
@@ -181,7 +182,7 @@ impl App {
         let b = r((u.size[0] - 440.0) / 2.0, u.size[1] - 28.0 - 100.0 * a, 440.0, 100.0);
         u.fill(b.grow(6.0), 26.0, [t.ink[0], t.ink[1], t.ink[2], 0.10]);
         u.panel(b, 20.0);
-        let title = if more > 0 { format!("{title}, {more} more waiting") } else { title };
+        let title = if more > 0 { tf!("{0}, {1} more waiting", title, more) } else { title };
         let lw = u.button_width("Logs", false, false);
         let tw = b.w - 92.0 - lw;
         u.text(&title, b.x + 20.0, b.y + 13.0, tw, 15.0, true, t.ink);

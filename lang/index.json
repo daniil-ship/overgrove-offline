@@ -1,0 +1,14 @@
+{
+  "de": { "name": "Deutsch", "checked": 0 },
+  "es": { "name": "Español", "checked": 0 },
+  "fr": { "name": "Français", "checked": 0 },
+  "id": { "name": "Bahasa Indonesia", "checked": 0 },
+  "ja": { "name": "日本語", "checked": 0 },
+  "ko": { "name": "한국어", "checked": 0 },
+  "pl": { "name": "Polski", "checked": 0 },
+  "pt-BR": { "name": "Português (Brasil)", "checked": 0 },
+  "ru": { "name": "Русский", "checked": 0 },
+  "tr": { "name": "Türkçe", "checked": 0 },
+  "vi": { "name": "Tiếng Việt", "checked": 0 },
+  "zh-Hans": { "name": "简体中文", "checked": 0 }
+}

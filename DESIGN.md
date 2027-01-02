@@ -11,6 +11,7 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 - **One world, one camera.** Every change starts at the player's feet and travels outward. Missing files arrive by minecart and stack up with the real progress. The portal is only for opening the game: it is built while the game starts and lights when the game's window is open.
 - **Skins has its own room.** The player stands in a small dressing room that is the same for every instance, never on the island: an island the player built can look like anything there. A red curtain covers each change of skin.
 - **Logs beside Cancel and Back.** The live log shows every step of a launch or download, then the game's own output.
+- **The six islands change, the player's own never do.** Hours played over all instances add eight things (`life::STEPS`), worked out each time and never stored. The date brings spring blossom, autumn leaves, winter snow, Halloween, Christmas and New Year, by the hemisphere Windows' country is in. Both have a switch. A dressed island's key is `biome~stage season event`; only the one shown stays in memory. Custom islands get weather and light only.
 - Motion is on by default, with a switch in Settings. Nothing is drawn while the game is in front or the window is minimised.
 
 ## Map
@@ -44,7 +45,7 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | `src/app/friends.rs`, `core/src/host.rs` | The Friends tab: Mojang's server for an instance, e4mc, invite codes |
 | `core/src/bedrock.rs`, `src/app/bedrock.rs` | Minecraft Bedrock: finding and opening Microsoft Store's game, its worlds, add-on files. One instance for each edition, as the game has one folder. `OVERGROVE_BEDROCK` names a test folder and keeps the real game out |
 | `src/app/photo.rs` | Photo mode: poses, light, and pictures drawn in strips so memory stays low |
-| `src/party.rs` | The New Year look: gold in 0.2.0 to 0.2.2, red from 30 January to 13 February 2027 in any version. Kept apart from `theme_mode`, so the old theme comes back by itself |
+| `src/party.rs` | The New Year look: gold in 0.2.0 to 0.2.2, red from 30 January to 13 February 2027 in any version, gone by itself after that (0.3.0 has no gold). Kept apart from `theme_mode`, so the old theme comes back by itself |
 | `src/life.rs` | Animals and weather: the game's own models and textures, drawn by `gfx.rs` |
 | `src/modset.rs`, `src/app/mods.rs` | Earlier setups, what's new, lists, version change, the search for a broken mod, share codes |
 | `src/desktop.rs` | Desktop shortcuts, the taskbar list, the tray icon, handing a second start to the first |
@@ -53,11 +54,20 @@ Written 27 December 2026. Replaces the Prism-based plan in `../launcher-design.m
 | `core/src/launch/horizon.rs` | Which Horizon builds exist, for which Minecraft, and starting those from before its launch API |
 | `core/src/realms.rs` | The player's list of Realms |
 | `src/update.rs`, `src/config.rs` | Overgrove's own updates; the three values the publisher fills in |
+| `src/lists.rs`, `src/app/lists.rs` | Public server list and island gallery, from `lists/` in the repository |
 | `core/` | Versions, downloads, Java, every mod loader, accounts, starting the game, skin pack, import and export |
 
 ## Installer
 The downloaded `Overgrove.exe` is the installer and the app. It copies itself to `%LOCALAPPDATA%\Programs\Overgrove` without asking for administrator rights and fetches the textures. While they download the island is plain clay; they then spread out from the player's feet.
 Arguments: `--install` (no window), `--uninstall [--quiet]`, `--portable`. A file named `portable` beside the program does the same as `--portable`. Uninstalling never touches worlds.
+
+## Cloud copies and the year recap
+- Backups are copied as files to `<chosen folder>/Overgrove backups/<instance>/<world>/` (`core/src/cloud.rs`), in the background, as `.part` and then renamed. Off until a folder is chosen. The chosen folder is never created by Overgrove.
+- Tidying removes only files listed in `cloud-made.json` (what this PC copied) whose size is unchanged. A lost list means nothing is removed, and one PC never removes another's copies.
+- Cloud copies show in the Worlds tab of every instance of the same kind (Java or Bedrock), so another PC can restore them.
+- Dropbox and OneDrive are suggested from what they record themselves. Google Drive has no reliable record, so it is chosen by hand.
+- The year recap shows only what is recorded. Playing time counts the instances still there. "Favourite time" is left out unless times are known for all of that year's playing. New worlds are not shown: no record says when a world was made.
+- The recap is offered by itself once, from 1 December to 31 January (`recap_seen`).
 
 ## Rules that must stay
 - Offline accounts unlock only after a Microsoft account that owns Minecraft has signed in.
@@ -71,6 +81,7 @@ Arguments: `--install` (no window), `--uninstall [--quiet]`, `--portable`. A fil
 - An older `Overgrove.exe` never replaces a newer installed one: it opens it instead.
 - The Discord app ID comes from the build (`OVERGROVE_DISCORD_APP`), not from the source. Without it Discord is left alone.
 - Bedrock is the player's own copy from Microsoft. Overgrove opens it, and never reads or copies its licence files.
+- The public server list and island gallery are files in `lists/`, changed only by the owner. They are read only while their page is open, checked as untrusted (bad entries are left out), and an island needs the listed size and SHA-256. Using one never replaces the player's own island: a new instance gets it. Share my island only writes files and opens the issue form.
 - Locks only lock. They never delete a skin, outfit, profile or instance.
 - Horizon, its mods and Adoptium's Java are used only when their SHA-256 matches.
 - While an instance is being played it can't be deleted, repaired or optimized, and Overgrove doesn't update itself.
@@ -118,3 +129,27 @@ The list is `LiteLDev/minecraft-windows-gdk-version-db` on GitHub. Only addresse
 1. `MICROSOFT_APP` in `src/config.rs`: app ID from Microsoft, then Mojang's approval. The official release has both since 30 December 2026. A fork needs its own; without them nothing above can be unlocked and Minecraft opens as its demo.
 2. `REPOSITORY` in `src/config.rs`: "owner/name", which turns on updates and opens bug reports on GitHub.
 3. Code signing, whenever wanted. Without it Windows shows a warning on the first start.
+
+## Languages
+- The English text is the key (`src/lang.rs`); `ui.rs` translates as it lays text out, `tf!` translates a sentence before filling it.
+- Files are `lang/<code>.json`, never in the exe: downloaded from the repository at the version tag into `<root>/lang`. Only `index.json` and `people.json` are embedded.
+- `python lang/extract.py` rewrites `lang/en.json`. Messages from `core` stay English.
+
+## Mod malware check
+
+`src/scan.rs`. A jar is dangerous only when the antivirus (AMSI) says so or it carries a specific Fractureiser mark; what good mods also do is just a note. A dangerous mod is renamed to `.disabled` before a game or server starts.
+AMSI costs about a second for each MB, so it is asked only about jars up to 8 MB that Modrinth doesn't know, and for at most 10 s before a game; the background check asks about the rest. Results are kept by SHA-1 in `cache/scan.json`; raise `RULES` when the marks change.
+
+## Play with friends, proxy, betas
+
+- "Play with friends" (`src/app/friends.rs`): starts the game into a world and follows its log for e4mc's address; no keys are pressed in the game. Codes carry no host id, so an earlier instance is reused only when name, version, loader and mods fit.
+- Proxy (`core/src/proxy.rs`): both ureq agents are rebuilt when it changes; a proxy that can't be used blocks requests, never a direct try. Java installers get host and port, no password.
+- The game gets no `--proxyHost`: Minecraft treats it as another kind of proxy (SOCKS). Server play, pings and `horizon-prepare` don't use the proxy.
+- Betas: a tag like `v0.3.0-beta.2` (same version in `Cargo.toml`) becomes a GitHub pre-release, offered only with "Get beta versions" on.
+
+## World doctor, shared worlds, friends
+
+- World doctor (`src/doctor.rs`): reads every chunk; a repair first backs up the whole world, then takes only damaged places from `_old` files and backups, newest first.
+- Worlds hosted in turns (`src/shared.rs`): only files in a folder the friends already share, no server. Each turn is a new file that nobody changes, and each PC writes only its own host file, because cloud programs bring files in any order. Two turns from the same one are both kept and the players choose. Taking a turn waits 15 s so that two presses meet; a silent host can be passed over after 30 min.
+- In-game client (`client/`, `src/client.rs`): a Fabric mod for one Minecraft version, built by `client/build.py` and kept in the launcher as a jar. Before a game it is brought up to date, or taken out where it no longer fits. It makes no connections.
+- Friends (`service/`, `src/app/pals.rs`): plain requests every 90 s instead of a held connection, which fits Cloudflare's free plan and needs no library. Without `OVERGROVE_FRIENDS` at build time, friends lists are left out. Instance and server names are never sent.

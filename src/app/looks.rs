@@ -1,4 +1,5 @@
 //! The wardrobe: skins, outfits and capes.
+use crate::lang::tf;
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -45,7 +46,7 @@ impl App {
         let to = self.store.root.join("outfits.json");
         let part = to.with_extension("part");
         if let Err(e) = std::fs::write(&part, serde_json::to_vec_pretty(&self.outfits).unwrap_or_default()).and_then(|_| std::fs::rename(&part, &to)) {
-            self.say(format!("Your outfits could not be saved: {e}"));
+            self.say(tf!("Your outfits could not be saved: {0}", e));
         }
     }
     /// Files a new skin under a free name, and tries it on.
@@ -56,7 +57,7 @@ impl App {
         let dir = self.store.root.join("skins");
         let to = free_name(&dir, &file_name(stem, "Skin"));
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&to, png)) {
-            self.say(format!("The skin could not be saved: {e}"));
+            self.say(tf!("The skin could not be saved: {0}", e));
             return;
         }
         if self.add_skin(&to) {
@@ -238,7 +239,7 @@ impl App {
                     if let Some(f) = win::pick(self.hwnd, "Upload a skin file", "Minecraft skin (*.png)|*.png") {
                         match std::fs::read(&f) {
                             Ok(b) => self.new_skin(&f.file_stem().unwrap_or_default().to_string_lossy(), &b),
-                            Err(e) => self.say(format!("That file could not be opened: {e}")),
+                            Err(e) => self.say(tf!("That file could not be opened: {0}", e)),
                         }
                     }
                 }
@@ -256,7 +257,7 @@ impl App {
                         } else if let Some(f) = win::pick(self.hwnd, "Add a skin file", "Minecraft skin (*.png)|*.png") {
                             match std::fs::read(&f) {
                                 Ok(b) => self.new_skin(&f.file_stem().unwrap_or_default().to_string_lossy(), &b),
-                                Err(e) => self.say(format!("That file could not be opened: {e}")),
+                                Err(e) => self.say(tf!("That file could not be opened: {0}", e)),
                             }
                         }
                     }
@@ -297,7 +298,7 @@ impl App {
         u.focus_ring(k, b.grow(-3.0), 15.0);
         let mut gone = false;
         if bin && (hover || on) {
-            gone = u.button(&format!("bin {key}"), r(b.x + b.w - 36.0, b.y + 4.0, 32.0, 32.0), Kind::Ghost, Some("trash"), "", &format!("Remove {name}"), true);
+            gone = u.button(&format!("bin {key}"), r(b.x + b.w - 36.0, b.y + 4.0, 32.0, 32.0), Kind::Ghost, Some("trash"), "", &tf!("Remove {0}", name), true);
             chosen &= !gone;
         }
         (chosen, gone)

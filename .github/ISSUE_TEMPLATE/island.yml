@@ -1,0 +1,21 @@
+name: Share an island
+description: Send your island to the gallery
+title: "Island: "
+body:
+  - type: input
+    attributes: { label: Island name, description: At most 40 letters }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Maker's name, description: "Shown next to the island, at most 32 letters" }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Files, description: Drag island.json and preview.png from the folder Overgrove opened into this box. }
+    validations: { required: true }
+  - type: checkboxes
+    attributes:
+      label: Rules
+      options:
+        - label: I made this island or may share it, and anyone may download and use it in Overgrove.
+          required: true
+        - label: The files hold no Minecraft textures, models, sounds or other game files.
+          required: true

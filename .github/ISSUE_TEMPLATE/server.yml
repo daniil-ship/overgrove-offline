@@ -1,0 +1,35 @@
+name: Add a server
+description: Propose a server for the public list
+title: "Server: "
+body:
+  - type: markdown
+    attributes:
+      value: The owner reads every proposal and adds the ones that fit the rules in lists/README.md.
+  - type: input
+    attributes: { label: Name, description: At most 40 letters }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Address, placeholder: play.example.com }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Short description, description: At most 200 letters, one line }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Minecraft versions, placeholder: 1.20 to 26.4 }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Language, placeholder: English }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Tags, description: Up to six words, placeholder: "survival, skyblock" }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Website, description: "Optional, starting with https://" }
+  - type: checkboxes
+    attributes:
+      label: Rules
+      options:
+        - label: I run this server or have its owner's permission to list it.
+          required: true
+        - label: It is not an adult or gambling server, and not only for cracked copies of Minecraft.
+          required: true

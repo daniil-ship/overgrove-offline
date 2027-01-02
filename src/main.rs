@@ -3,11 +3,15 @@
 mod access;
 mod app;
 mod chrome;
+mod client;
 mod config;
 mod desktop;
+mod doctor;
 mod life;
 mod gfx;
 mod horizon_mods;
+mod lang;
+mod lists;
 mod math;
 mod modrinth;
 mod modset;
@@ -16,8 +20,10 @@ mod party;
 mod report;
 mod rest;
 mod saves;
+mod scan;
 mod schematic;
 mod setup;
+mod shared;
 mod scene;
 mod tex;
 mod trophies;
@@ -485,7 +491,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             input(|i| (i.hand, i.beam) = (ui.hand, ui.beam));
             script.step(&mut app, Some((gfx, &back)));
             app.photo_save(gfx, size, &skin, cape.as_deref());
-            if let Some(to) = app.card_to.take() {
+            while let Some(to) = app.card_to.take() {
                 let ok = card(&app, ui, gfx, &to).is_ok();
                 app.card_done(&to, ok);
             }
@@ -502,7 +508,7 @@ fn run(ask: Option<desktop::Ask>, store: overgrove_core::Store) -> Result<()> {
             let idle = touched.elapsed().as_secs_f32() + if touched.elapsed().as_secs_f32() < 0.4 { 0.0 } else { script.idle };
             let rate = rest::pace(rest::Now { flat, front, battery: battery.0 || script.battery, motion: app.scene.motion, idle }, hz);
             // A blinking cursor needs a few pictures a second in front. A screen reader needs quick answers.
-            still = if rate.is_some() || access::on() || app.bare && !flat { None } else if front && (ui.typing || !flat) { Some(0.25) } else { Some(1.0) };
+            still = if rate.is_some() || script.on() && script.finger.is_some() || access::on() || app.bare && !flat { None } else if front && (ui.typing || !flat) { Some(0.25) } else { Some(1.0) };
             let rate = rate.unwrap_or(30.0);
             if (app.scene.calm() || app.scene.loading.is_some()) && (flat || !app.bare) {
                 scales.weigh(touched.elapsed().as_secs_f32());

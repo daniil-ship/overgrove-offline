@@ -1,5 +1,6 @@
 //! A world seen from above, and taking a square of it as the instance's island.
 //! Everything here lives only while the map is open.
+use crate::lang::tf;
 use super::*;
 use crate::saves::{self, Dim, Level, PX, SIDE};
 use crate::world::IslandFile;
@@ -33,7 +34,7 @@ fn read_from(root: &Path, id: &str) -> Option<From> {
 }
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let part = path.with_extension("part");
-    fs::create_dir_all(path.parent().unwrap_or(path)).and_then(|_| fs::write(&part, bytes)).and_then(|_| fs::rename(&part, path)).map_err(|e| format!("Could not save the island: {e}. Check that the disk has room."))
+    fs::create_dir_all(path.parent().unwrap_or(path)).and_then(|_| fs::write(&part, bytes)).and_then(|_| fs::rename(&part, path)).map_err(|e| tf!("Could not save the island: {0}. Check that the disk has room.", e))
 }
 /// Changes made by hand to an island from a world are set aside before anything replaces it.
 fn keep_changes(root: &Path, id: &str, from: &From) -> Result<bool, String> {
@@ -56,7 +57,7 @@ fn put_island(root: &Path, id: &str, file: &IslandFile, mut from: From) -> Resul
             let old = match fs::read(island::island_path(root, id)) {
                 Ok(b) => b,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-                Err(e) => return Err(format!("Your island could not be read, so it stays: {e}")),
+                Err(e) => return Err(tf!("Your island could not be read, so it stays: {0}", e)),
             };
             write_whole(&note(root, id, "island.before.json"), &old)?;
             false
@@ -75,7 +76,7 @@ fn take_back(root: &Path, id: &str) -> Result<bool, String> {
     let changed = keep_changes(root, id, &from)?;
     let now = island::island_path(root, id);
     if old.is_empty() {
-        fs::remove_file(&now).map_err(|e| format!("Could not bring your island back: {e}"))?;
+        fs::remove_file(&now).map_err(|e| tf!("Could not bring your island back: {0}", e))?;
     } else {
         write_whole(&now, &old)?;
     }

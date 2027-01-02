@@ -1,4 +1,5 @@
 //! One instance up close: what is in it, its worlds, pictures, log and options.
+use crate::lang::tf;
 use super::*;
 use crate::modrinth::Kind as What;
 use std::{fs, io, time::SystemTime};
@@ -23,6 +24,8 @@ pub struct Backup {
     pub(super) made: SystemTime,
     pub(super) size: u64,
     pub(super) pictured: bool,
+    /// Found in the cloud folder: the instance it was copied from.
+    pub(super) from: Option<String>,
 }
 #[derive(Default)]
 pub struct Manage {
@@ -48,6 +51,7 @@ pub struct Manage {
     height: Field,
     loaders: HashMap<(String, Loader), Result<Vec<LoaderVersion>, String>>,
     asked: Option<(String, Loader)>,
+    pub(super) patient: Option<super::doctor::Patient>,
 }
 impl Manage {
     /// After the mods changed as a whole, what was found out about them no longer holds.
@@ -88,7 +92,7 @@ fn files(root: &Path, at: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 /// A world as a .zip next to the instance, never inside it, so deleting the instance keeps the backups.
 pub(super) fn back_up(world: &Path, to: &Path, tick: jobs::Tick) -> Result<(), String> {
-    let e = |e: &dyn std::fmt::Display| format!("The backup stopped: {e}");
+    let e = |e: &dyn std::fmt::Display| tf!("The backup stopped: {0}", e);
     let mut list = vec![];
     files(world, world, &mut list).map_err(|x| e(&x))?;
     fs::create_dir_all(to.parent().unwrap_or(to)).map_err(|x| e(&x))?;
@@ -97,7 +101,7 @@ pub(super) fn back_up(world: &Path, to: &Path, tick: jobs::Tick) -> Result<(), S
         let mut z = zip::ZipWriter::new(io::BufWriter::new(fs::File::create(&part).map_err(|x| e(&x))?));
         let o = zip::write::SimpleFileOptions::default().large_file(true);
         for (n, f) in list.iter().enumerate() {
-            if !tick(&format!("File {} of {}", n + 1, list.len()), n as f32 / list.len() as f32) {
+            if !tick(&tf!("File {0} of {1}", n + 1, list.len()), n as f32 / list.len() as f32) {
                 return Err(crate::net::CANCELLED.to_string());
             }
             z.start_file(f.to_string_lossy().replace('\\', "/"), o).map_err(|x| e(&x))?;
@@ -117,10 +121,15 @@ pub(super) fn back_up(world: &Path, to: &Path, tick: jobs::Tick) -> Result<(), S
         }
     }
 }
+/// The backups of one world, the newest first.
+pub(super) fn backups_of(keep: &Path) -> Vec<PathBuf> {
+    let (Some(all), Some(world)) = (keep.parent(), keep.file_name()) else { return vec![] };
+    read_backups(all).into_iter().filter(|b| b.world == world.to_string_lossy()).map(|b| b.file).collect()
+}
 pub(super) fn read_backups(dir: &Path) -> Vec<Backup> {
     let mut b: Vec<Backup> = fs::read_dir(dir).into_iter().flatten().flatten().flat_map(|d| {
         let world = d.file_name().to_string_lossy().into_owned();
-        fs::read_dir(d.path()).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|x| x == "zip")).filter_map(move |f| Some(Backup { file: f.path(), world: world.clone(), made: f.metadata().ok()?.modified().ok()?, size: f.metadata().ok()?.len(), pictured: f.path().with_extension("png").is_file() }))
+        fs::read_dir(d.path()).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|x| x == "zip")).filter_map(move |f| Some(Backup { file: f.path(), world: world.clone(), made: f.metadata().ok()?.modified().ok()?, size: f.metadata().ok()?.len(), pictured: f.path().with_extension("png").is_file(), from: None }))
     }).collect();
     b.sort_by_key(|b| std::cmp::Reverse(b.made));
     b
@@ -154,6 +163,7 @@ impl App {
         match t {
             Tab::Content => {
                 self.mods.hunt = self.place(&i).hunt();
+                self.name_mods(&i.id);
                 // Horizon's library takes mods back, so its instances are looked at without being asked, once each time Overgrove runs.
                 if i.loader == Loader::Horizon && self.mods.looked.insert(i.id.clone()) {
                     self.check_updates();
@@ -229,6 +239,7 @@ impl App {
         }
         let (game, backups) = (self.store.game_dir(&i.id), self.store.root.join("backups").join(&i.id));
         let restoring = self.busy(&format!("restore {}", i.id));
+        let cloud = self.store.settings.cloud_folder.clone();
         self.later(
             move || {
                 if !restoring {
@@ -236,7 +247,9 @@ impl App {
                 }
                 let mut w: Vec<World> = fs::read_dir(game.join("saves")).into_iter().flatten().flatten().filter(|e| e.path().join("level.dat").exists() && !e.file_name().to_string_lossy().starts_with(".overgrove-")).map(|e| World { folder: e.file_name().to_string_lossy().into_owned(), size: folder_size(&e.path()), played: e.path().join("level.dat").metadata().and_then(|m| m.modified()).ok() }).collect();
                 w.sort_by_key(|w| std::cmp::Reverse(w.played));
-                (w, read_backups(&backups))
+                let mut b = read_backups(&backups);
+                b.extend(super::cloud::found(&cloud, false));
+                (w, b)
             },
             |a, w| a.manage.worlds = Some(w),
         );
@@ -258,9 +271,9 @@ impl App {
                 match r {
                     Ok(items) if a.items_of == of => {
                         let n = items.iter().filter(|i| i.newer.is_some()).count();
-                        a.manage.checked = Some(if n == 0 { "Everything is up to date".into() } else { format!("{} to update", count(n as u64, "thing")) });
+                        a.manage.checked = Some(if n == 0 { "Everything is up to date".into() } else { tf!("{0} to update", count(n as u64, "thing")) });
                         if let Some(i) = items.iter().find(|i| !i.withdrawn.is_empty()) {
-                            a.say(format!("Horizon's library withdrew {}, so it is switched off. {}", i.title, i.withdrawn));
+                            a.say(tf!("Horizon's library withdrew {0}, so it is switched off. {1}", i.title, i.withdrawn));
                         }
                         a.items = items;
                     }
@@ -300,7 +313,7 @@ impl App {
             let item = n.clone();
             self.job(
                 &project.clone(),
-                &format!("Updating {}", n.title),
+                &tf!("Updating {0}", n.title),
                 move |tick| {
                     if is_horizon {
                         crate::horizon_mods::install(&place, &crate::horizon_mods::fetch_index(&place)?, &item.project, tick).map(|()| vec![item.title.clone()])
@@ -409,7 +422,7 @@ impl App {
             self.open(Sheet::Earlier);
         }
         let new: Vec<Item> = self.items.iter().filter(|i| i.newer.is_some()).cloned().collect();
-        let (label, on) = if self.manage.checking { ("Checking".to_string(), false) } else if new.is_empty() { ("Check updates".into(), !self.items.is_empty()) } else { (format!("Update all ({})", new.len()), true) };
+        let (label, on) = if self.manage.checking { ("Checking".to_string(), false) } else if new.is_empty() { ("Check updates".into(), !self.items.is_empty()) } else { (tf!("Update all ({0})", new.len()), true) };
         let cw = u.button_width(&label, true, false);
         x -= cw + 6.0;
         if u.button("updates", r(x, v.y, cw, 42.0), if new.is_empty() { Kind::Quiet } else { Kind::Primary }, Some("sync"), &label, "", on) {
@@ -445,7 +458,7 @@ impl App {
                     if errs {
                         self.say("Some items could not be toggled because the game is using them.");
                     } else {
-                        self.say(format!("Applied preset \"{}\".", prof.name));
+                        self.say(tf!("Applied preset \"{0}\".", prof.name));
                     }
                 }
                 px += cw + 4.0;
@@ -516,8 +529,8 @@ impl App {
             let iw_btn = if missing_ids.is_empty() { 0.0 } else { u.button_width("Install missing", false, false) + 12.0 };
             for (idx, issue) in issues.iter().take(3).enumerate() {
                 let msg = match issue.kind {
-                    crate::modrinth::IssueKind::MissingRequired => format!("{} requires {}", issue.source_title, issue.target_title),
-                    crate::modrinth::IssueKind::Incompatible => format!("{} conflicts with {}", issue.source_title, issue.target_title),
+                    crate::modrinth::IssueKind::MissingRequired => tf!("{0} requires {1}", issue.source_title, issue.target_title),
+                    crate::modrinth::IssueKind::Incompatible => tf!("{0} conflicts with {1}", issue.source_title, issue.target_title),
                 };
                 u.text(&msg, v.x + 20.0, top_y + 11.0 + idx as f32 * 22.0, v.w - 40.0 - iw_btn, 13.0, true, t.bad);
             }
@@ -580,11 +593,13 @@ impl App {
             self.picture(u, i.icon.as_deref().unwrap_or(""), 96, r(b.x + 12.0, b.y + 9.0, 44.0, 44.0), 11.0);
             let tw = b.w - if i.newer.is_some() { 296.0 } else { 250.0 };
             u.text(&i.title, b.x + 70.0, b.y + 12.0, tw, 15.0, true, t.ink);
-            let line = if !i.withdrawn.is_empty() { format!("{} {}", if i.off { "Switched off." } else { "Withdrawn." }, i.withdrawn) } else { match (&i.newer, i.number.is_empty()) { (Some(v), _) => format!("{} can become {}", i.number, v.version_number), (_, true) => "Added by hand".into(), _ => i.number.clone() } };
+            let line = if !i.withdrawn.is_empty() { format!("{} {}", if i.off { "Switched off." } else { "Withdrawn." }, i.withdrawn) } else { match (&i.newer, i.number.is_empty()) { (Some(v), _) => tf!("{0} can become {1}", i.number, v.version_number), (_, true) => "Added by hand".into(), _ => i.number.clone() } };
+            let lw = u.measure(&line, 13.0, false);
             u.text(&line, b.x + 70.0, b.y + 34.0, tw, 13.0, false, if !i.withdrawn.is_empty() { t.bad } else if i.newer.is_some() { t.leaf_ink } else { t.soft });
             u.alpha = outer;
+            self.mod_label(u, i, b.x + 70.0 + lw.min(tw) + 10.0, b.y + 34.0);
             let mut x = b.x + b.w - 50.0;
-            if u.button(&format!("bin {}", i.file), r(x, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", &format!("Remove {}", i.title), true) {
+            if u.button(&format!("bin {}", i.file), r(x, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", &tf!("Remove {0}", i.title), true) {
                 let of = self.current().cloned();
                 if let Some(e) = of.and_then(|o| self.place(&o).remove(i).err()) {
                     self.say(e);
@@ -593,21 +608,21 @@ impl App {
             }
             if i.newer.is_some() {
                 x -= 46.0;
-                if u.button(&format!("new {}", i.file), r(x, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("sync"), "", &format!("Update {}", i.title), !self.busy(&i.project)) {
+                if u.button(&format!("new {}", i.file), r(x, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("sync"), "", &tf!("Update {0}", i.title), !self.busy(&i.project)) {
                     self.update(vec![i.clone()]);
                 }
             }
-            if i.newer.is_some() && !horizon && u.button(&format!("news {}", i.file), r(b.x + b.w - 212.0, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("news"), "", &format!("What's new in {}", i.title), true) {
+            if i.newer.is_some() && !horizon && u.button(&format!("news {}", i.file), r(b.x + b.w - 212.0, b.y + 10.0, 42.0, 42.0), Kind::Ghost, Some("news"), "", &tf!("What's new in {0}", i.title), true) {
                 self.show_changes(i);
             }
-            if u.switch(&format!("on {}", i.file), r(b.x + b.w - 170.0 + if i.newer.is_some() { 0.0 } else { 46.0 }, b.y + 9.0, 70.0, 44.0), "", "", !i.off) {
+            if u.switch(&format!("on {}", i.file), r(b.x + b.w - 170.0 + if i.newer.is_some() { 0.0 } else { 46.0 }, b.y + 9.0, 70.0, 44.0), "", "", !i.off) && !self.ask_before_on(i) {
                 let of = self.current().cloned();
                 if let Some(e) = of.and_then(|o| self.place(&o).toggle(i).err()) {
                     self.say(e);
                 }
                 self.reload_items();
             }
-            u.named(id(&format!("on {}", i.file)), &format!("{} is on", i.title));
+            u.named(id(&format!("on {}", i.file)), &tf!("{0} is on", i.title));
         }
         u.clip_to(None);
     }
@@ -623,33 +638,48 @@ impl App {
             u.block("No worlds yet. Those you make in Minecraft appear here, and you can back them up.", v.x + 12.0, v.y + 12.0, v.w - 24.0, 15.0, false, t.soft);
         }
         const ROW: f32 = 66.0;
-                let off = u.scroll("managed", v, worlds.len() as f32 * ROW + super::timeline::height(&backups));
+        let here: Vec<String> = worlds.iter().map(|w| w.folder.clone()).collect();
+        // With no world at all, the words above need their room first.
+        let gap = if worlds.is_empty() && backups.is_empty() { 60.0 } else { 0.0 };
+        let extra = gap + self.shared_rows(u, v, 0.0, i, &here, false);
+        let off = u.scroll("managed", v, worlds.len() as f32 * ROW + extra + super::timeline::height(&backups));
         u.clip_to(Some(v));
         let mut y = v.y - off;
         for w in &worlds {
             let b = r(v.x, y, v.w - 10.0, ROW);
             y += ROW;
-            let bw = u.button_width("Back up", false, false);
-            u.text(&w.folder, b.x + 12.0, b.y + 13.0, b.w - bw - 150.0, 16.0, true, t.ink);
-            u.text(&format!("{}, {}", w.played.map_or("Never saved".into(), when), megabytes(w.size)), b.x + 12.0, b.y + 37.0, b.w - bw - 90.0, 13.0, false, t.soft);
+            let (bw, mw, cw) = (u.button_width("Back up", false, false), u.button_width("Map", false, false), u.button_width("Check", false, false));
+            u.text(&w.folder, b.x + 12.0, b.y + 13.0, b.w - bw - mw - cw - 136.0, 16.0, true, t.ink);
+            u.text(&format!("{}, {}", w.played.map_or("Never saved".into(), when), megabytes(w.size)), b.x + 12.0, b.y + 37.0, b.w - bw - mw - cw - 136.0, 13.0, false, t.soft);
             if u.button(&format!("world {}", w.folder), r(b.x + b.w - 50.0, b.y + 12.0, 42.0, 42.0), Kind::Ghost, Some("folder"), "", "Open folder", true) {
                 win::open(&game.join("saves").join(&w.folder));
             }
-            let mw = u.button_width("Map", false, false);
-            if u.button(&format!("map {}", w.folder), r(b.x + b.w - 66.0 - bw - mw, b.y + 12.0, mw, 42.0), Kind::Quiet, None, "Map", "", true) {
+            if u.button(&format!("check {}", w.folder), r(b.x + b.w - 120.0 - bw - mw - cw, b.y + 12.0, cw, 42.0), Kind::Quiet, None, "Check", "Look for damage in this world", !self.busy(&format!("doctor {}", w.folder))) {
+                self.check_world(i, &w.folder);
+            }
+            if u.button(&format!("map {}", w.folder), r(b.x + b.w - 112.0 - bw - mw, b.y + 12.0, mw, 42.0), Kind::Quiet, None, "Map", "", true) {
                 self.open_map(&w.folder);
             }
+            if u.button(&format!("turns {}", w.folder), r(b.x + b.w - 96.0, b.y + 12.0, 42.0, 42.0), Kind::Ghost, Some("friends"), "", "Host in turns with friends", true) {
+                self.open_shared(&i.id, &w.folder);
+            }
             let key = format!("back up {}", w.folder);
-            if u.button(&key, r(b.x + b.w - 58.0 - bw, b.y + 12.0, bw, 42.0), Kind::Quiet, None, "Back up", "", !self.busy(&key)) {
+            if u.button(&key, r(b.x + b.w - 104.0 - bw, b.y + 12.0, bw, 42.0), Kind::Quiet, None, "Back up", "", !self.busy(&key)) {
                 let to = super::timeline::free_name(&self.store.root.join("backups").join(&i.id).join(&w.folder), &super::timeline::stamp());
                 let from = game.join("saves").join(&w.folder);
                 let name = w.folder.clone();
-                self.job(&key, &format!("Backing up {name}"), move |tick| back_up(&from, &to, tick).map(|()| super::timeline::picture(&from, &to)), move |a, _| {
+                let root = self.store.root.clone();
+                self.job(&key, &tf!("Backing up {0}", name), move |tick| back_up(&from, &to, tick).map(|()| {
+                    super::timeline::picture(&from, &to);
+                    overgrove_core::cloud::made(&root, &to);
+                }), move |a, _| {
                     a.read_worlds();
-                    a.say(format!("{name} is backed up."));
+                    a.say(tf!("{0} is backed up.", name));
                 });
             }
         }
+        self.shared_rows(u, v, y + gap, i, &here, true);
+        y += extra;
         self.timeline(u, v, y, i, &backups);
         u.clip_to(None);
         self.manage.worlds = Some((worlds, backups));
@@ -701,7 +731,7 @@ impl App {
             let k = id(&key);
             let (hover, _, chosen) = u.hit(k, b);
             let name = s.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            u.named(k, &format!("Screenshot {name}"));
+            u.named(k, &tf!("Screenshot {0}", name));
             u.focus_ring(k, b, 13.0);
             let copy_r = r(b.x + b.w - 40.0, b.y + 8.0, 32.0, 32.0);
             let open_r = r(b.x + b.w - 76.0, b.y + 8.0, 32.0, 32.0);
@@ -710,7 +740,7 @@ impl App {
                 u.text(&name, b.x + 10.0, b.y + b.h - 22.0, b.w - 20.0, 12.0, true, t.ink);
                 if u.button(&format!("copy shot {n}"), copy_r, Kind::Quiet, Some("copy"), "", "Copy image to clipboard", true) {
                     let ok = win::copy_image(s);
-                    self.say(if ok { format!("Copied {name} to clipboard.") } else { "Could not copy image to clipboard.".into() });
+                    self.say(if ok { tf!("Copied {0} to clipboard.", name) } else { "Could not copy image to clipboard.".into() });
                 } else if u.button(&format!("open shot {n}"), open_r, Kind::Quiet, Some("folder"), "", "Open file", true) {
                     win::open(s);
                 }
@@ -727,7 +757,7 @@ impl App {
         }
         let of = i.clone();
             let root = self.store.root.clone();
-            self.job("option repair", &format!("Repairing {}", i.name), move |tick| repair(&root, &of, tick), |a, r| a.say(if r.fixed == 0 { format!("All {} files are fine.", r.checked) } else { format!("Repaired {} of {} files. Your worlds and mods were not touched.", r.fixed, r.checked) }));
+            self.job("option repair", &tf!("Repairing {0}", i.name), move |tick| repair(&root, &of, tick), |a, r| a.say(if r.fixed == 0 { tf!("All {0} files are fine.", r.checked) } else { tf!("Repaired {0} of {1} files. Your worlds and mods were not touched.", r.fixed, r.checked) }));
     }
     fn log(&mut self, u: &mut Ui, v: Rect, i: &Instance) {
         let t = u.theme;
@@ -759,7 +789,7 @@ impl App {
                             |a, r| match r {
                                 Ok(url) => {
                                     let _ = win::copy(&url);
-                                    a.say(format!("Log link copied: {url}"));
+                                    a.say(tf!("Log link copied: {0}", url));
                                 }
                                 Err(e) => a.say(e),
                             },
@@ -792,7 +822,7 @@ impl App {
             self.repair(i);
         }
         u.text(
-            &format!("Playtime: {}  ·  {}  ·  {} sessions  ·  {} crashes", format_playtime(i.total_seconds), ago(i.last_played), i.sessions.len(), total_crashes),
+            &tf!("Playtime: {0}  ·  {1}  ·  {2} sessions  ·  {3} crashes", format_playtime(i.total_seconds), ago(i.last_played), i.sessions.len(), total_crashes),
             v.x + 18.0,
             top + 17.0,
             v.w - 60.0 - rw,
@@ -813,7 +843,7 @@ impl App {
                 let p = path.clone();
                 self.later(
                     move || -> Result<String, String> {
-                        let raw = fs::read_to_string(&p).map_err(|e| format!("Couldn't read crash report: {e}"))?;
+                        let raw = fs::read_to_string(&p).map_err(|e| tf!("Couldn't read crash report: {0}", e))?;
                         let cleaned = crate::report::clean(&raw);
                         let v: serde_json::Value = crate::net::post_form("https://api.mclo.gs/1/log", &[("content", &cleaned)])?;
                         if v["success"].as_bool() == Some(true) {
@@ -825,7 +855,7 @@ impl App {
                     |a, r| match r {
                         Ok(url) => {
                             let _ = win::copy(&url);
-                            a.say(format!("Crash link copied: {url}"));
+                            a.say(tf!("Crash link copied: {0}", url));
                         }
                         Err(e) => a.say(e),
                     },
@@ -925,13 +955,13 @@ impl App {
                 );
             }
             let list = m.loaders.get(&(i.version.clone(), i.loader));
-            u.text(&format!("{} version", i.loader.label()), x, y, iw, 13.0, false, t.soft);
+            u.text(&tf!("{0} version", i.loader.label()), x, y, iw, 13.0, false, t.soft);
             match list {
                 None => u.text("Asking which versions there are", x, y + 34.0, iw, 15.0, false, t.soft),
                 Some(Err(e)) => {
                     u.text(&e.clone(), x, y + 34.0, iw, 15.0, false, t.bad);
                 }
-                Some(Ok(l)) if l.is_empty() => u.text(&format!("{} doesn't support Minecraft {}.", i.loader.label(), i.version), x, y + 34.0, iw, 15.0, false, t.bad),
+                Some(Ok(l)) if l.is_empty() => u.text(&tf!("{0} doesn't support Minecraft {1}.", i.loader.label(), i.version), x, y + 34.0, iw, 15.0, false, t.bad),
                 Some(Ok(l)) => {
                     let n = new::loader_names(i.loader, l);
                     let ids: Vec<String> = l.iter().map(|v| v.id.clone()).collect();
@@ -945,7 +975,7 @@ impl App {
         }
 
         let own = i.memory_mb.is_some();
-        if u.switch("own memory", r(x - 12.0, y, iw + 24.0, 56.0), "Its own amount of memory", &if own { "Only for this instance".to_string() } else { format!("Uses the {:.1} GB from Settings", self.store.settings.memory_mb as f32 / 1024.0) }, own) {
+        if u.switch("own memory", r(x - 12.0, y, iw + 24.0, 56.0), "Its own amount of memory", &if own { "Only for this instance".to_string() } else { tf!("Uses the {0} GB from Settings", format_args!("{:.1}", self.store.settings.memory_mb as f32 / 1024.0)) }, own) {
             new.memory_mb = if own { None } else { Some(self.store.settings.memory_mb) };
         }
         y += 60.0;
@@ -968,6 +998,17 @@ impl App {
             new.auto_backup ^= true;
         }
         y += 60.0;
+        if crate::client::fits(i) {
+            let game = self.place(i).game;
+            let on = crate::client::is_on(&game);
+            if u.switch("option overgrove client", r(x - 12.0, y, iw + 24.0, 56.0), "Overgrove client", "FPS, keys, coordinates, zoom, waypoints and friends in the game. Press Right Shift to change it.", on) && !self.in_use(&i.id) {
+                if let Err(e) = if on { crate::client::turn_off(&game) } else { crate::client::turn_on(&game) } {
+                    self.say(tf!("Couldn't change the Overgrove client: {0}", e));
+                }
+                self.reload_items();
+            }
+            y += 60.0;
+        }
         u.text("Window size, if you want a fixed one", x, y, iw, 13.0, false, t.soft);
         u.field("option width", r(x, y + 22.0, half, 44.0), &mut m.width, "Width", None);
         u.field("option height", r(x + half + 10.0, y + 22.0, half, 44.0), &mut m.height, "Height", None);
@@ -1010,13 +1051,13 @@ impl App {
             self.later(move || detect_javas(&root), |a, j| {
                 let count = j.len();
                 a.manage.javas = Some(j);
-                a.say(format!("Found {count} Java runtime(s)."));
+                a.say(tf!("Found {0} Java runtime(s).", count));
             });
         }
         y += 52.0;
         let mut jx = x;
         for major in [21u32, 17, 8] {
-            let label = format!("Install JDK {major}");
+            let label = tf!("Install JDK {0}", major);
             let bw = u.button_width(&label, false, false);
             let key = format!("install jdk {major}");
             if u.button(&key, r(jx, y, bw, 36.0), Kind::Quiet, None, &label, "", !self.busy(&key)) {
@@ -1024,7 +1065,7 @@ impl App {
                 let inst_id = i.id.clone();
                 self.job(
                     &key,
-                    &format!("Installing Java {major}"),
+                    &tf!("Installing Java {0}", major),
                     move |tick| install_adoptium(&root, major, tick),
                     move |a, p| {
                         let p_str = p.to_string_lossy().into_owned();
@@ -1034,7 +1075,7 @@ impl App {
                         }
                         let root = a.store.root.clone();
                         a.later(move || detect_javas(&root), |a, j| a.manage.javas = Some(j));
-                        a.say(format!("Java {major} installed and selected."));
+                        a.say(tf!("Java {0} installed and selected.", major));
                     },
                 );
             }
@@ -1060,7 +1101,7 @@ impl App {
                 match key {
                     "option copy" => {
                         let biome = self.free_biome();
-                        self.job(key, &format!("Copying {}", i.name), move |tick| {
+                        self.job(key, &tf!("Copying {0}", i.name), move |tick| {
                             let mut s = Store::open();
                             let mut n = duplicate(&mut s, &of.id, &format!("{} copy", of.name), tick)?;
                             n.biome = biome;
@@ -1072,16 +1113,16 @@ impl App {
                     "option copyto" => self.open_copy(&i.id),
                     "option desk" => {
                         let r = crate::desktop::on_desktop(&i.name, &crate::desktop::Ask { id: i.id.clone(), join: None });
-                        self.say(r.map_or_else(|e| e, |()| format!("{} is on your desktop. It goes straight into the game.", i.name)));
+                        self.say(r.map_or_else(|e| e, |()| tf!("{0} is on your desktop. It goes straight into the game.", i.name)));
                     }
                     "option code" => self.share_code(i),
                     "option share" | "option move" => {
                         let (ext, what, filter) = if key == "option share" { ("mrpack", Export::Modrinth, "Modrinth modpack (*.mrpack)|*.mrpack") } else { ("zip", Export::Everything, "Overgrove instance (*.zip)|*.zip") };
                         if let Some(to) = win::save_as(self.hwnd, label, filter, &format!("{}.{ext}", i.name)) {
-                            self.job(key, &format!("Saving {}", i.name), move |tick| {
+                            self.job(key, &tf!("Saving {0}", i.name), move |tick| {
                                 export(&Store::open(), &of.id, &to, what, tick)?;
                                 Ok(to)
-                            }, |a, to| a.say(format!("Saved to {}.", to.display())));
+                            }, |a, to| a.say(tf!("Saved to {0}.", to.display())));
                         }
                     }
                     "option delete" if self.in_use(&i.id) => {}
