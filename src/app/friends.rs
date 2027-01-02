@@ -1,4 +1,5 @@
 //! The Friends tab of an instance: a server for friends, e4mc, and invite codes.
+use crate::lang::tf;
 use super::*;
 use crate::{
     modrinth::{self, Kind as What},
@@ -6,7 +7,7 @@ use crate::{
     net,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 const E4MC: &str = "qANg5Jrr";
 const API: &str = "https://api.modrinth.com/v2";
@@ -29,8 +30,40 @@ pub struct Friends {
     quit_after: bool,
     /// A friend's code being looked at, and what Modrinth says is in it.
     invite: Option<(Invite, Option<Result<Found, String>>)>,
+    /// The instance made from an earlier code of the same friend, which this one fits too.
+    reuse: Option<String>,
+    party: Party,
     /// Test pictures only.
     demo: Option<View>,
+    demo_party: bool,
+}
+
+/// The "Play with friends" sheet.
+#[derive(Default)]
+struct Party {
+    join: bool,
+    /// The player's friends are shown instead of both.
+    mine: bool,
+    code: Field,
+    /// A code that was on the clipboard when the sheet opened.
+    offered: Option<String>,
+    /// The instance the inviting side is about.
+    of: String,
+    /// Its worlds, last played first.
+    worlds: Vec<String>,
+    world: Option<String>,
+    live: Option<Live>,
+}
+
+/// A game started to invite friends, while it runs.
+struct Live {
+    id: String,
+    /// Logs written before this are from an earlier game.
+    began: SystemTime,
+    looked: Instant,
+    /// The log being followed, and how far it has been read.
+    log: (PathBuf, u64),
+    invite: Option<Invite>,
 }
 
 /// What the tab shows of a server.
@@ -86,7 +119,7 @@ fn address(s: &str) -> Option<String> {
 }
 
 /// Shown on screen only, so it loses control and direction characters and stays short.
-fn clean(s: &str, most: usize) -> String {
+pub(super) fn clean(s: &str, most: usize) -> String {
     s.chars().filter(|c| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(most).collect::<String>().trim().to_string()
 }
 
@@ -172,8 +205,31 @@ fn projects(ids: &[&str]) -> Result<Vec<Side>, String> {
     Ok(all)
 }
 
+/// e4mc's address in what the log got since `at`, which moves past the whole lines read.
+fn new_domain(log: &std::path::Path, at: &mut u64) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut f = std::fs::File::open(log).ok()?;
+    // A shorter file is a new one.
+    if f.metadata().ok()?.len() < *at {
+        *at = 0;
+    }
+    f.seek(std::io::SeekFrom::Start(*at)).ok()?;
+    let mut new = Vec::new();
+    f.take(4 << 20).read_to_end(&mut new).ok()?;
+    let whole = new.iter().rposition(|b| *b == b'\n')? + 1;
+    *at += whole as u64;
+    String::from_utf8_lossy(&new[..whole]).lines().filter_map(|l| e4mc_domain(l.trim_end())).last()
+}
+
 fn job_key(id: &str) -> String {
     format!("host {id}")
+}
+
+impl Friends {
+    /// The code for the game that is open to friends now.
+    pub(super) fn party_code(&self) -> Option<String> {
+        self.party.live.as_ref()?.invite.as_ref().map(Invite::code)
+    }
 }
 
 impl App {
@@ -187,6 +243,11 @@ impl App {
         let game = self.store.game_dir(&i.id);
         self.friends.saves = std::fs::read_dir(game.join("saves")).into_iter().flatten().flatten().filter(|e| e.path().join("level.dat").is_file()).filter_map(|e| e.file_name().into_string().ok()).take(40).collect();
         self.friends.has_world = server_dir(&self.store.root, &i.id).join("world/level.dat").is_file();
+        self.ask_e4mc(i);
+    }
+
+    fn ask_e4mc(&mut self, i: &Instance) {
+        self.friends.of = i.id.clone();
         self.friends.e4mc = None;
         if matches!(i.loader, Loader::Vanilla | Loader::Horizon) {
             self.friends.e4mc = Some(false);
@@ -266,6 +327,7 @@ impl App {
     }
 
     pub(super) fn friends_tick(&mut self) {
+        self.watch_party();
         if !server_alive() {
             self.quit |= self.friends.quit_after;
             self.friends.quit_after = false;
@@ -293,11 +355,16 @@ impl App {
         self.friends.seen = 0;
         let (root, i, items) = (self.store.root.clone(), i.clone(), self.items.clone());
         let memory_mb = i.memory_mb.unwrap_or(self.store.settings.memory_mb);
-        let (key, title, id) = (job_key(&i.id), format!("Server for {}", i.name), i.id.clone());
+        let (key, title, id) = (job_key(&i.id), tf!("Server for {0}", i.name), i.id.clone());
+        let guard = self.mod_guard(&i);
         self.job(
             &key,
             &title,
             move |tick| {
+                guard(&|s| {
+                    tick(s, 0.0);
+                })
+                .map_err(|_| "A mod looked dangerous, so the server wasn't started.".to_string())?;
                 let ids: Vec<&str> = items.iter().filter(|t| t.kind == What::Mod && !t.project.is_empty()).map(|t| t.project.as_str()).collect();
                 // Without Modrinth, each jar is still asked about itself.
                 let screen: HashSet<String> = projects(&ids).unwrap_or_default().into_iter().filter(|p| p.server_side == "unsupported").map(|p| p.id).collect();
@@ -326,13 +393,13 @@ impl App {
         let words = match s.phase {
             ServerPhase::Starting => "Starting the server".to_string(),
             ServerPhase::Stopping => "Saving the world and stopping".to_string(),
-            _ => format!("Running, {} online", count(s.players.len() as u64, "player")),
+            _ => tf!("Running, {0} online", count(s.players.len() as u64, "player")),
         };
         let sw = u.button_width("Stop", false, false);
         let pw = u.button_width("Play on it", true, false);
         u.text(&words, x, y + 4.0, w - sw - pw - 16.0, 17.0, true, t.ink);
         if s.memory > 0 {
-            u.text(&format!("{} MB of memory in use", s.memory >> 20), x, y + 28.0, w - sw - pw - 16.0, 13.0, false, t.soft);
+            u.text(&tf!("{0} MB of memory in use", s.memory >> 20), x, y + 28.0, w - sw - pw - 16.0, 13.0, false, t.soft);
         }
         if u.button("stop server", r(x + w - sw, y + 2.0, sw, 40.0), Kind::Danger, None, "Stop", "Save the world and stop the server", s.phase != ServerPhase::Stopping) {
             if let Some((_, server)) = &self.friends.server {
@@ -351,7 +418,7 @@ impl App {
         if let Some(d) = &s.domain {
             y = self.address_row(u, "copy domain", x, y, w, "Internet", d);
         }
-        let who = if s.players.is_empty() { "If Windows asks about Java and the firewall, allow private networks, or friends can't join.".to_string() } else { format!("Online: {}", s.players.join(", ")) };
+        let who = if s.players.is_empty() { "If Windows asks about Java and the firewall, allow private networks, or friends can't join.".to_string() } else { tf!("Online: {0}", s.players.join(", ")) };
         y += u.block(&who, x, y, w, 13.0, false, t.soft) + 8.0;
         if !s.left_out.is_empty() {
             y += self.left_out(u, x, y, w, &s.left_out);
@@ -379,9 +446,9 @@ impl App {
         u.fill(r(x, y, w, 44.0), 13.0, t.sunk);
         u.text(what, x + 14.0, y + 13.0, 100.0, 13.0, false, t.soft);
         u.text(a, x + 112.0, y + 11.0, w - 164.0, 15.0, true, t.ink);
-        if u.button(key, r(x + w - 42.0, y + 3.0, 38.0, 38.0), Kind::Ghost, Some("copy"), "", &format!("Copy the address {a}"), true) {
+        if u.button(key, r(x + w - 42.0, y + 3.0, 38.0, 38.0), Kind::Ghost, Some("copy"), "", &tf!("Copy the address {0}", a), true) {
             let ok = win::copy(a);
-            self.say(if ok { format!("Copied {a}") } else { "Another program is using the clipboard. Try again.".into() });
+            self.say(if ok { tf!("Copied {0}", a) } else { "Another program is using the clipboard. Try again.".into() });
         }
         y + 52.0
     }
@@ -391,9 +458,9 @@ impl App {
         let more = names.len().saturating_sub(3);
         let mut list = names.iter().take(3).map(|n| n.trim_end_matches(".jar")).collect::<Vec<_>>().join(", ");
         if more > 0 {
-            list += &format!(" and {more} more");
+            list += &tf!(" and {0} more", more);
         }
-        u.block(&format!("Left out of the server, as they only work on screen: {list}"), x, y, w, 13.0, false, t.soft) + 8.0
+        u.block(&tf!("Left out of the server, as they only work on screen: {0}", list), x, y, w, 13.0, false, t.soft) + 8.0
     }
 
     fn console(&mut self, u: &mut Ui, view: Rect, lines: &[String]) {
@@ -478,7 +545,7 @@ impl App {
                 a.friends.saves.push(name.clone());
             }
             a.read_worlds();
-            a.say(format!("The server's world is in your worlds as \"{name}\"."));
+            a.say(tf!("The server's world is in your worlds as \"{0}\".", name));
         });
     }
     /// World, licence and Start.
@@ -491,7 +558,7 @@ impl App {
             chips.push(("The server's world".to_string(), WorldChoice::Keep));
         }
         chips.push(("A new world".to_string(), WorldChoice::New));
-        chips.extend(self.friends.saves.iter().map(|s| (format!("Copy of {s}"), WorldChoice::Copy(s.clone()))));
+        chips.extend(self.friends.saves.iter().map(|s| (tf!("Copy of {0}", s), WorldChoice::Copy(s.clone()))));
         let mut bx = x;
         for (name, choice) in chips {
             let bw = (u.measure(&name, 15.0, true) + 24.0).min(w);
@@ -517,7 +584,7 @@ impl App {
         }
         let accepted = eula_accepted(&self.store.root, &i.id);
         if !accepted {
-            y += u.block(&format!("Running a server means agreeing to Minecraft's EULA ({EULA_LINK}). Read it, then accept it yourself."), x, y, w, 14.0, false, t.ink) + 8.0;
+            y += u.block(&tf!("Running a server means agreeing to Minecraft's EULA ({0}). Read it, then accept it yourself.", EULA_LINK), x, y, w, 14.0, false, t.ink) + 8.0;
             let a = u.button_width("Read the EULA", false, false);
             let b = u.button_width("I accept the EULA", true, false);
             if u.button("read eula", r(x, y, a, 40.0), Kind::Quiet, None, "Read the EULA", EULA_LINK, true) {
@@ -543,11 +610,10 @@ impl App {
         u.text("Over the internet", x, y, w, 17.0, true, t.ink);
         y += 28.0;
         let installed = self.items.iter().any(|m| m.project == E4MC && !m.off);
-        let words = match (i.loader, self.friends.e4mc) {
-            (Loader::Vanilla | Loader::Horizon, _) => "This needs the e4mc mod, which works with Fabric, Quilt, Forge and NeoForge.".to_string(),
-            _ if installed => "e4mc is added. Friends connect through e4mc's service, not Overgrove's. The address appears here once your server runs, or in the game's chat when you open a world to LAN.".to_string(),
-            (_, Some(false)) => format!("e4mc has no build for Minecraft {} with {} yet.", i.version, i.loader.label()),
-            _ => "The free e4mc mod gives your game an internet address, with no router settings. Friends then connect through e4mc's service, not Overgrove's. Anyone with the address can try to join.".to_string(),
+        let words = match self.e4mc_lack(i) {
+            Some(why) => why,
+            None if installed => "e4mc is added. Friends connect through e4mc's service, not Overgrove's. The address appears here once your server runs, or in the game's chat when you open a world to LAN.".to_string(),
+            None => "The free e4mc mod gives your game an internet address, with no router settings. Friends then connect through e4mc's service, not Overgrove's. Anyone with the address can try to join.".to_string(),
         };
         y += u.block(&words, x, y, w, 14.0, false, t.soft) + 10.0;
         if !installed && self.friends.e4mc == Some(true) {
@@ -557,6 +623,11 @@ impl App {
             }
             y += 50.0;
         }
+        let bw = u.button_width("Play with friends", true, false);
+        if u.button("tab party", r(x, y, bw, 40.0), Kind::Quiet, Some("friends"), "Play with friends", "Play your own world and send friends a code", true) {
+            self.open_party(&i.id);
+        }
+        y += 50.0;
         y += u.block("Already have an address? Paste it to make an invite code.", x, y + 4.0, w, 14.0, false, t.soft) + 12.0;
         let bw = u.button_width("Copy invite code", true, false);
         u.field("invite address", r(x, y, w - bw - 8.0, 40.0), &mut self.friends.address, "Address, such as name.e4mc.link", None);
@@ -569,12 +640,267 @@ impl App {
 
     fn copy_invite(&mut self, i: &Instance, a: String) {
         let invite = Invite::of(i, &self.items, a);
+        self.copy_code(&invite);
+    }
+
+    fn copy_code(&mut self, invite: &Invite) {
         let ok = win::copy(&invite.code());
         self.say(match (ok, invite.x.len()) {
             (false, _) => "Another program is using the clipboard. Try again.".into(),
-            (_, 0) => "Invite copied. Your friend chooses New instance, Bring one in, Paste a code.".into(),
-            (_, n) => format!("Invite copied. It names {} that Modrinth doesn't have; send those yourself.", count(n as u64, "mod")),
+            (_, 0) => "Invite copied. Your friend chooses Play with friends, then Join with a code.".into(),
+            (_, n) => tf!("Invite copied. It names {0} that Modrinth doesn't have; send those yourself.", count(n as u64, "mod")),
         });
+    }
+
+    /* ---------- play with friends ---------- */
+
+    /// Why e4mc can't give this instance an address.
+    fn e4mc_lack(&self, i: &Instance) -> Option<String> {
+        let ours = self.items_of == i.id;
+        let has = |off: bool| ours && self.items.iter().any(|m| m.project == E4MC && m.off == off);
+        match i.loader {
+            Loader::Vanilla => Some("This instance has no mod loader. e4mc needs Fabric, Quilt, Forge or NeoForge.".into()),
+            Loader::Horizon | Loader::Bedrock => Some("This instance can't use e4mc. Choose another one, or run a server in its Friends tab.".into()),
+            _ if has(false) => None,
+            _ if has(true) => Some("e4mc is turned off. Turn it on in this instance's mods.".into()),
+            _ if self.friends.e4mc == Some(false) => Some(tf!("e4mc has no build for Minecraft {0} with {1} yet.", i.version, i.loader.label())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_party(&mut self, id: &str) {
+        self.select(id);
+        let Some(i) = self.current().cloned() else { return };
+        if self.items_of != i.id {
+            self.reload_items();
+        }
+        let saves = self.store.game_dir(&i.id).join("saves");
+        let mut worlds: Vec<(Option<SystemTime>, String)> = std::fs::read_dir(saves).into_iter().flatten().flatten().filter_map(|e| Some((e.path().join("level.dat").metadata().ok()?.modified().ok(), e.file_name().into_string().ok()?))).filter(|w| !w.1.starts_with(".overgrove-")).collect();
+        worlds.sort_by(|a, b| b.0.cmp(&a.0));
+        let mine = self.pals_on() || self.has_pals() && self.pals_news();
+        let p = &mut self.friends.party;
+        p.worlds = worlds.into_iter().take(8).map(|w| w.1).collect();
+        p.world = p.world.take().filter(|w| p.of == i.id && p.worlds.contains(w)).or_else(|| p.worlds.first().cloned());
+        p.of = i.id.clone();
+        p.join = false;
+        p.mine = mine;
+        p.code.set("");
+        p.offered = Some(win::clipboard().trim().to_string()).filter(|c| Invite::read(c).is_ok());
+        self.ask_e4mc(&i);
+        self.open(Sheet::Friends);
+    }
+
+    /// The same, with this world chosen.
+    pub(super) fn party_in(&mut self, id: &str, world: &str) {
+        (self.friends.party.of, self.friends.party.world) = (id.into(), Some(world.into()));
+        self.open_party(id);
+        self.friends.party.mine = false;
+    }
+
+    fn invite_press(&mut self, id: String) {
+        if !self.may("Hosting for friends") {
+            return;
+        }
+        if self.running(&id) {
+            return self.follow(id);
+        }
+        if self.launch.is_some() {
+            return self.say("Close the other game first.");
+        }
+        if self.items.iter().any(|m| m.project == E4MC && !m.off) {
+            return self.party_start(id);
+        }
+        let Some(i) = self.current().cloned() else { return };
+        let (place, on) = (self.place(&i), id.clone());
+        self.job("party e4mc", "Adding e4mc", move |tick| place.install(What::Mod, E4MC, None, None, tick), move |a, _| {
+            a.reload_items();
+            // Closing the sheet while it was added means not now.
+            if a.sheet == Some(Sheet::Friends) {
+                a.party_start(id);
+            }
+        });
+        self.jobs.works_on("party e4mc", &on);
+    }
+
+    /// Starts the game straight into the chosen world, and watches its log for the address.
+    fn party_start(&mut self, id: String) {
+        let join = self.friends.party.world.as_ref().map(|w| format!("world:{w}"));
+        self.start(&id, join);
+        if self.running(&id) {
+            self.follow(id);
+            self.open(Sheet::Friends);
+        }
+    }
+
+    fn follow(&mut self, id: String) {
+        if self.friends.party.live.as_ref().is_none_or(|l| l.id != id) {
+            let began = if self.playing_id == id { UNIX_EPOCH + Duration::from_secs(self.launch_started) } else { UNIX_EPOCH };
+            self.friends.party.live = Some(Live { id, began, looked: Instant::now(), log: Default::default(), invite: None });
+        }
+    }
+
+    fn watch_party(&mut self) {
+        let Some(live) = &self.friends.party.live else { return };
+        if live.looked.elapsed() < Duration::from_secs(1) || self.friends.demo_party {
+            return;
+        }
+        let (id, began) = (live.id.clone(), live.began);
+        if !self.running(&id) {
+            self.friends.party.live = None;
+            return;
+        }
+        let paths = [self.store.game_dir(&id).join("logs").join("latest.log"), self.store.log_path(&id)];
+        let log = paths.into_iter().find(|p| p.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= began));
+        let Some(live) = &mut self.friends.party.live else { return };
+        live.looked = Instant::now();
+        let Some(log) = log else { return };
+        if live.log.0 != log {
+            live.log = (log, 0);
+        }
+        let Some(domain) = new_domain(&live.log.0, &mut live.log.1) else { return };
+        let Some(i) = self.store.instances.iter().find(|i| i.id == id) else { return };
+        let invite = Invite::of(i, &self.place(i).items(), domain);
+        if let Some(live) = self.friends.party.live.as_mut().filter(|l| l.invite.as_ref() != Some(&invite)) {
+            live.invite = Some(invite);
+            self.say("Your invite code is ready. Copy it in Play with friends.");
+            if self.sheet.is_none() {
+                (self.friends.party.join, self.friends.party.mine) = (false, false);
+                self.open(Sheet::Friends);
+            }
+        }
+    }
+
+    fn fabric_copy(&mut self, i: Instance) {
+        let biome = self.free_biome();
+        self.job("party copy", &tf!("Copying {0}", i.name), move |tick| {
+            let mut s = Store::open();
+            let mut n = duplicate(&mut s, &i.id, &format!("{} Fabric", i.name), tick)?;
+            (n.biome, n.loader, n.loader_version) = (biome, Loader::Fabric, None);
+            s.save_instance(&n)?;
+            Ok(n)
+        }, |a, n| {
+            let id = n.id.clone();
+            let shown = a.sheet == Some(Sheet::Friends);
+            a.welcome_in(n);
+            if shown {
+                a.open_party(&id);
+            }
+        });
+        self.jobs.makes_instance("party copy");
+    }
+
+    pub(super) fn friends_sheet(&mut self, u: &mut Ui, x: f32, mut y: f32, iw: f32, foot: f32) {
+        let t = u.theme;
+        let mut sides = vec![("Invite friends", false, false), ("Join with a code", true, false)];
+        if self.has_pals() {
+            sides.insert(0, ("My friends", false, true));
+        }
+        let part = (iw + 8.0) / sides.len() as f32;
+        for (n, (words, join, mine)) in sides.into_iter().enumerate() {
+            if self.choice(u, words, r(x + n as f32 * part, y, part - 8.0, 40.0), self.friends.party.mine == mine && (mine || self.friends.party.join == join)) {
+                (self.friends.party.join, self.friends.party.mine) = (join, mine);
+            }
+        }
+        y += 54.0;
+        if self.friends.party.mine {
+            return self.pals_side(u, x, y, iw, foot);
+        }
+        if self.friends.party.join {
+            return self.join_side(u, x, y, iw, foot);
+        }
+        let Some(i) = self.store.instances.iter().find(|i| i.id == self.friends.party.of).cloned() else { return };
+        u.block("Friends connect through e4mc's service, not Overgrove's. Anyone with the address can try to join.", x, foot + 12.0, iw, 13.0, false, t.soft);
+        let foot = foot - 52.0;
+        if let Some(live) = self.friends.party.live.as_ref().filter(|l| l.id == i.id) {
+            match live.invite.clone() {
+                Some(invite) => {
+                    y += u.block("Send this code to your friends. They choose Play with friends, then Join with a code.", x, y, iw, 15.0, false, t.ink) + 12.0;
+                    u.text(&tf!("Joins the server at {0}", invite.a), x, y, iw, 14.0, false, t.soft);
+                    y += 26.0;
+                    y += u.block("Keep the game open while you play together.", x, y, iw, 14.0, false, t.soft);
+                    let _ = y;
+                    if u.button("party copy code", r(x, foot - 12.0, iw, 60.0), Kind::Primary, Some("copy"), "Copy invite code", "", true) {
+                        self.copy_code(&invite);
+                    }
+                }
+                None => {
+                    u.text("In the game", x, y, iw, 17.0, true, t.ink);
+                    y += 30.0;
+                    for step in ["1. Wait for your world to open.", "2. Press Esc, then Open to LAN.", "3. Come back here. The invite code shows up by itself."] {
+                        y += u.block(step, x, y, iw, 15.0, false, t.ink) + 8.0;
+                    }
+                }
+            }
+            return;
+        }
+        u.text(&i.name, x, y, iw, 17.0, true, t.ink);
+        u.text(&describe(&i), x, y + 24.0, iw, 14.0, false, t.soft);
+        y += 56.0;
+        if self.busy("party e4mc") || self.busy("party copy") {
+            u.text(if self.busy("party copy") { "Copying the instance" } else { "Adding e4mc" }, x, y, iw, 15.0, true, t.ink);
+            return;
+        }
+        if let Some(why) = self.e4mc_lack(&i) {
+            y += u.block(&why, x, y, iw, 15.0, false, t.ink) + 12.0;
+            if i.loader == Loader::Vanilla {
+                let bw = u.button_width("Make a Fabric copy", true, false);
+                if u.button("party fabric", r(x, y, bw, 44.0), Kind::Primary, Some("copy"), "Make a Fabric copy", "This instance stays as it is", true) {
+                    self.fabric_copy(i);
+                }
+            }
+            return;
+        }
+        if self.friends.party.worlds.is_empty() {
+            u.block("No worlds here yet. The game starts, and you make one.", x, y, iw, 14.0, false, t.soft);
+        } else {
+            u.text("World", x, y, iw, 14.0, true, t.ink);
+            y += 24.0;
+            let mut bx = x;
+            for w in self.friends.party.worlds.clone() {
+                let bw = (u.measure(&w, 15.0, true) + 28.0).min(iw);
+                if bx + bw > x + iw {
+                    (bx, y) = (x, y + 42.0);
+                }
+                if y + 38.0 > foot - 8.0 {
+                    break;
+                }
+                if self.choice(u, &w, r(bx, y, bw, 38.0), self.friends.party.world.as_ref() == Some(&w)) {
+                    self.friends.party.world = Some(w.clone());
+                }
+                bx += bw + 6.0;
+            }
+        }
+        let installed = self.items.iter().any(|m| m.project == E4MC && !m.off);
+        let ready = installed || self.friends.e4mc == Some(true);
+        let words = if ready { "Start and invite" } else { "Asking Modrinth about e4mc" };
+        if self.full_button(u, "party start", r(x, foot, iw, 48.0), Kind::Primary, Some("play"), words, "", ready, "Hosting for friends") {
+            self.invite_press(i.id);
+        }
+    }
+
+    fn join_side(&mut self, u: &mut Ui, x: f32, mut y: f32, iw: f32, foot: f32) {
+        let t = u.theme;
+        y += u.block("Paste the code your friend sent you.", x, y, iw, 15.0, false, t.ink) + 10.0;
+        let enter = u.field("party code", r(x, y, iw, 44.0), &mut self.friends.party.code, "Invite code", None);
+        y += 54.0;
+        // A box holds less than a long code: the rest comes from the clipboard.
+        let code = &mut self.friends.party.code;
+        if code.text.len() >= 900 {
+            let all = win::clipboard();
+            if all.trim().len() > code.text.len() && all.trim().starts_with(code.text.trim()) {
+                code.set(all.trim());
+            }
+        }
+        if let Some(c) = self.friends.party.offered.clone().filter(|_| self.friends.party.code.text.is_empty()) {
+            let bw = u.button_width("Paste the code you copied", true, false);
+            if u.button("party paste", r(x, y, bw, 40.0), Kind::Quiet, Some("copy"), "Paste the code you copied", "", true) {
+                self.friends.party.code.set(&c);
+            }
+        }
+        let code = self.friends.party.code.text.trim().to_string();
+        if u.button("party join", r(x, foot, iw, 48.0), Kind::Primary, None, "Continue", "", !code.is_empty()) || enter && !code.is_empty() {
+            self.read_invite(&code);
+        }
     }
 
     /// A friend's invite was pasted: show what it would make before making anything.
@@ -584,10 +910,14 @@ impl App {
             Ok(invite) => {
                 let asked = invite.clone();
                 self.friends.invite = Some((invite, None));
+                self.friends.reuse = None;
                 self.open(Sheet::Invite);
                 self.later(move || (look_up(&asked), asked), |a, (found, asked)| {
-                    if let Some(x) = a.friends.invite.as_mut().filter(|x| x.0 == asked) {
-                        x.1 = Some(found);
+                    if a.friends.invite.as_ref().is_some_and(|x| x.0 == asked) {
+                        a.friends.reuse = found.as_ref().ok().and_then(|f| a.earlier(&asked, &f.versions));
+                        if let Some(x) = &mut a.friends.invite {
+                            x.1 = Some(found);
+                        }
                     }
                 });
             }
@@ -599,8 +929,8 @@ impl App {
         let Some((i, found)) = self.friends.invite.clone() else { return };
         u.text(&i.n, x, y, iw, 17.0, true, t.ink);
         let loader = if i.l == Loader::Vanilla { "no mods".to_string() } else { format!("{} {}", i.l.label(), i.lv.as_deref().unwrap_or_default()) };
-        u.text(&format!("Minecraft {}, {}", i.mc, loader.trim()), x, y + 26.0, iw, 14.0, false, t.soft);
-        u.text(&format!("Joins the server at {}", i.a), x, y + 46.0, iw, 14.0, false, t.soft);
+        u.text(&tf!("Minecraft {0}, {1}", i.mc, loader.trim()), x, y + 26.0, iw, 14.0, false, t.soft);
+        u.text(&tf!("Joins the server at {0}", i.a), x, y + 46.0, iw, 14.0, false, t.soft);
         let view = r(x, y + 76.0, iw, foot - y - 118.0);
         let ready = match &found {
             None => {
@@ -612,7 +942,7 @@ impl App {
                 None
             }
             Some(Ok(f)) => {
-                let mut rows: Vec<(String, bool)> = f.missing.iter().map(|m| (format!("Missing, not from Modrinth or changed: {m}"), true)).collect();
+                let mut rows: Vec<(String, bool)> = f.missing.iter().map(|m| (tf!("Missing, not from Modrinth or changed: {0}", m), true)).collect();
                 rows.extend(f.mods.iter().map(|m| (m.clone(), false)));
                 if rows.is_empty() {
                     rows.push(("No mods to download.".into(), false));
@@ -629,26 +959,46 @@ impl App {
             }
         };
         u.text("Only join people you know.", x, foot - 30.0, iw, 13.0, false, t.soft);
-        if u.button("join invite", r(x, foot, iw, 48.0), Kind::Primary, None, "Create it and join", "", ready.is_some()) && self.may("Joining a friend's server") {
+        if u.button("join invite", r(x, foot, iw, 48.0), Kind::Primary, None, if self.friends.reuse.is_some() { "Join" } else { "Create it and join" }, "", ready.is_some()) && self.may("Joining a friend's server") {
             self.join_invite(i, ready.unwrap_or_default());
         }
+    }
+
+    /// An instance set up from an earlier code of the same name that still has all this one asks for.
+    fn earlier(&self, i: &Invite, versions: &[String]) -> Option<String> {
+        let fits = |x: &&Instance| {
+            x.version == i.mc && x.loader == i.l && (i.lv.is_none() || x.loader_version == i.lv) && {
+                let items = self.place(x).items();
+                i.m.iter().filter(|m| versions.contains(&m.1)).all(|m| items.iter().any(|t| t.project == m.0 && t.version == m.1 && !t.off))
+            }
+        };
+        let saved = self.store.settings.servers.iter().filter(|s| s.name == i.n);
+        saved.filter_map(|s| self.store.instances.iter().find(|x| x.id == s.instance)).find(fits).map(|x| x.id.clone())
+    }
+
+    /// The friend's address replaces the one from before, and the game goes there.
+    fn join_at(&mut self, id: String, name: String, address: String) {
+        self.store.settings.servers.retain(|s| s.instance != id || s.name != name && s.address != address);
+        self.store.settings.servers.insert(0, Server { name, address: address.clone(), instance: id.clone() });
+        self.save();
+        self.start(&id, Some(address));
     }
 
     fn join_invite(&mut self, i: Invite, versions: Vec<String>) {
         self.sheet = None;
         self.friends.invite = None;
+        if let Some(id) = self.friends.reuse.take() {
+            return self.join_at(id, i.n, i.a);
+        }
         let biome = self.free_biome();
         let shared = Shared::of_mods(i.n.clone(), i.mc, i.l, i.lv, &versions);
         self.job("from invite", "Setting up your friend's game", move |tick| shared.build(&mut Store::open(), biome, &place_of, tick), move |a, (made, gone)| {
             let id = made.id.clone();
             a.welcome_in(made);
-            a.store.settings.servers.retain(|s| s.address != i.a || s.instance != id);
-            a.store.settings.servers.insert(0, Server { name: i.n.clone(), address: i.a.clone(), instance: id.clone() });
-            a.save();
             if gone > 0 {
-                a.say(format!("{} couldn't be downloaded, so the server may not let you in.", count(gone as u64, "mod")));
+                a.say(tf!("{0} couldn't be downloaded, so the server may not let you in.", count(gone as u64, "mod")));
             }
-            a.start(&id, Some(i.a.clone()));
+            a.join_at(id, i.n.clone(), i.a.clone());
         });
         self.jobs.makes_instance("from invite");
     }
@@ -663,6 +1013,17 @@ impl App {
             "starting" => self.friends.demo = Some(View { phase: ServerPhase::Starting, lines: lines(&log[..2]), ..base }),
             "running" => self.friends.demo = Some(View { phase: ServerPhase::Running, players: lines(&["Alex", "Steve"]), domain: Some("brave-fox.eu.e4mc.link".into()), left_out: lines(&["sodium.jar", "iris.jar"]), ..base }),
             "error" => self.friends.demo = Some(View { phase: ServerPhase::Stopped, error: Some("The server ran out of memory. Give the instance more in Options.".into()), lines: lines(&["[12:05:00] [Server thread/ERROR]: Encountered an unexpected exception", "java.lang.OutOfMemoryError: Java heap space"]), ..base }),
+            "party" | "steps" | "code" | "joinside" => {
+                let id = self.store.settings.selected.clone();
+                self.open_party(&id);
+                self.friends.demo_party = true;
+                self.friends.party.join = what == "joinside";
+                if what == "steps" || what == "code" {
+                    let a = "brave-fox.eu.e4mc.link".into();
+                    let invite = self.current().filter(|_| what == "code").map(|i| Invite::of(i, &self.items, a));
+                    self.friends.party.live = Some(Live { id, began: UNIX_EPOCH, looked: Instant::now(), log: Default::default(), invite });
+                }
+            }
             "close" => {
                 self.open(Sheet::Hosting);
             }
@@ -683,6 +1044,18 @@ mod tests {
 
     fn invite() -> Invite {
         Invite { v: 1, n: "Ours".into(), mc: "1.21.1".into(), l: Loader::Fabric, lv: Some("0.16.9".into()), a: "192.168.1.5:25565".into(), m: vec![("P7dR8mSH".into(), "abcdEF12".into(), "0123456789ab".into())], x: vec!["Own".into()] }
+    }
+
+    #[test]
+    fn the_address_is_found_as_the_log_grows() {
+        let log = std::env::temp_dir().join(format!("overgrove-party-{}.log", std::process::id()));
+        std::fs::write(&log, "[1] [x/INFO]: Loading\n[1] [x/INFO]: Domain assig").unwrap();
+        let mut at = 0;
+        assert_eq!(new_domain(&log, &mut at), None);
+        std::fs::write(&log, "[1] [x/INFO]: Loading\n[1] [x/INFO]: Domain assigned: a.e4mc.link\r\n").unwrap();
+        assert_eq!(new_domain(&log, &mut at).as_deref(), Some("a.e4mc.link"));
+        assert_eq!(new_domain(&log, &mut at), None);
+        let _ = std::fs::remove_file(&log);
     }
 
     #[test]

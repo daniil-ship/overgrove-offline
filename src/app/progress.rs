@@ -1,4 +1,5 @@
 //! One progress bar for everything that takes a while: percent, MB, speed and time left where known, steps where not.
+use crate::lang::tf;
 use super::*;
 use std::time::Instant;
 
@@ -60,7 +61,7 @@ impl Meter {
         }
         (self.last, self.total) = (Some((now, done)), total);
         let whole = |v: f64| if total < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") };
-        self.left = format!("{} · {} of {} MB", self.left, whole(done), whole(total));
+        self.left = tf!("{0} · {1} of {2} MB", self.left, whole(done), whole(total));
         self.right = String::new();
         if self.readings >= 3 && self.speed > 0.01 {
             self.right = if self.speed < 1.0 { format!("{:.0} KB/s", self.speed * 1024.0) } else { format!("{:.1} MB/s", self.speed) };
@@ -75,9 +76,9 @@ impl Meter {
 fn time_left(seconds: f64) -> String {
     match seconds as u64 {
         0..10 => "a few seconds left".into(),
-        s @ 10..60 => format!("about {} s left", (s + 4) / 5 * 5),
-        s @ 60..5400 => format!("about {} min left", (s + 30) / 60),
-        s => format!("about {} h left", (s + 1800) / 3600),
+        s @ 10..60 => tf!("about {0} s left", (s + 4) / 5 * 5),
+        s @ 60..5400 => tf!("about {0} min left", (s + 30) / 60),
+        s => tf!("about {0} h left", (s + 1800) / 3600),
     }
 }
 
@@ -143,7 +144,7 @@ impl App {
                 }
                 u.moving |= self.scene.motion;
                 if of > 1 {
-                    let words = format!("Step {} of {of}", now + 1);
+                    let words = tf!("Step {0} of {1}", now + 1, of);
                     u.text(&words, x, y + 12.0, w, 12.5, false, t.soft);
                     words
                 } else {

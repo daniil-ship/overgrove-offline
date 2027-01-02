@@ -1,0 +1,7 @@
+{
+  "required": false,
+  "package": "overgrove.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["CameraMixin", "CategoryMixin", "HudMixin", "MinecraftMixin", "MouseMixin", "OptionsMixin"],
+  "injectors": { "defaultRequire": 0 }
+}

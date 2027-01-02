@@ -1,5 +1,20 @@
 # Overgrove offline — changelog
 
+## 0.3.0
+
+- **Play with friends, without port forwarding.** Open a world for your friends and send them a code. They connect through e4mc, a free mod. It doesn't have a version for every Minecraft version yet, and Overgrove tells you when it doesn't.
+- **A world you host in turns.** Put a world in a folder you share with friends, such as OneDrive. Whoever takes their turn gets the newest version and hosts it. Each turn is backed up, and if two people play at once, both worlds are kept and you choose.
+- **12 more languages:** German, Spanish, French, Indonesian, Japanese, Korean, Polish, Brazilian Portuguese, Russian, Turkish, Vietnamese and Simplified Chinese. They are translated by a machine and need your eyes: see TRANSLATING.md to improve one. Translators are named in Settings.
+- **Mods are checked for malware** on your PC, when you add them and before the game starts. A dangerous one is turned off.
+- **World doctor.** It finds damaged places in a world and repairs them from backups, after saving the whole world first.
+- **The Overgrove client,** a small mod for Fabric 26.4.1: FPS, pressed keys, coordinates, zoom and waypoints. Turn it on in an instance's Options; Right Shift opens its settings in the game.
+- **Your island grows** the more you play, and follows the seasons and special days. The red and gold Lunar New Year look is there until 13 February.
+- **Backups in your cloud folder.** Copies of your world backups go to OneDrive, Dropbox or any folder you choose.
+- **Public servers and an island gallery** to look through. Both lists are new and open for your entries.
+- **Your year in Minecraft,** as a card you can save.
+- **HTTP proxy** for Overgrove's own downloads.
+- **Beta versions.** Turn on "Get beta versions" to try new things early. They carry a Beta mark.
+
 ## 0.2.3
 
 ### New from Zour's 0.2.2 (merged in)

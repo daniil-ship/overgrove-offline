@@ -1,4 +1,5 @@
 //! The first window of the downloaded file: install, and watch the land grow in when the textures land.
+use crate::lang::tf;
 use super::*;
 use crate::setup;
 
@@ -48,7 +49,7 @@ impl App {
         u.text(if done { "Overgrove is ready" } else if stage != Stage::Ask { "Installing" } else if again { "Update Overgrove" } else { "Install Overgrove" }, x, p.y + 94.0, iw, 28.0, true, t.ink);
         let foot = p.y + ph - 80.0;
         if stage == Stage::Ask {
-            u.block(&format!("Goes to {}. Minecraft's textures come straight from Mojang while it installs, about 40 MB.", setup::dir().display()), x, p.y + 138.0, iw, 14.0, false, t.soft);
+            u.block(&tf!("Goes to {0}. Minecraft's textures come straight from Mojang while it installs, about 40 MB.", setup::dir().display()), x, p.y + 138.0, iw, 14.0, false, t.soft);
             if u.switch("start menu", r(x - 12.0, p.y + 216.0, iw + 24.0, 46.0), "In the Start menu", "", menu) {
                 self.welcome.as_mut().unwrap().menu ^= true;
             }

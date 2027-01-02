@@ -6,4 +6,6 @@ pub const MICROSOFT_APP: &str = match option_env!("OVERGROVE_MICROSOFT_APP") { S
 pub const DISCORD_APP: &str = match option_env!("OVERGROVE_DISCORD_APP") { Some(v) => v, None => "1587854038949437595" };
 /// "owner/name" on GitHub. While this is empty, there are no updates, and bug reports are copied instead of opened.
 pub const REPOSITORY: &str = match option_env!("OVERGROVE_REPOSITORY") { Some(v) => v, None => "daniil-ship/overgrove-offline" };
+/// Where the friends service answers, see `service/`. While this is empty, friends lists are left out.
+pub const FRIENDS: &str = match option_env!("OVERGROVE_FRIENDS") { Some(v) => v, None => "" };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

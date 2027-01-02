@@ -4,7 +4,7 @@ use windows::{
     Win32::{
         Foundation::*,
         System::{Com::CoTaskMemFree, DataExchange::*, Memory::*, Ole::CF_UNICODETEXT, SystemInformation::*, Threading::*},
-        UI::{Controls::Dialogs::*, Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW}, WindowsAndMessaging::*},
+        UI::{Controls::Dialogs::*, Shell::{FOLDERID_Downloads, FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW}, WindowsAndMessaging::*},
     },
     core::*,
 };
@@ -150,6 +150,25 @@ pub fn known(f: &windows::core::GUID) -> Option<PathBuf> {
 }
 pub fn downloads() -> Option<PathBuf> {
     known(&FOLDERID_Downloads)
+}
+pub fn pictures() -> Option<PathBuf> {
+    known(&FOLDERID_Pictures)
+}
+/// Windows' own window for choosing a folder.
+pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        d.SetTitle(&HSTRING::from(title)).ok()?;
+        d.Show(Some(owner)).ok()?;
+        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(name.0 as _));
+        path
+    }
 }
 /// Memory in this PC, in megabytes.
 pub fn memory() -> u32 {

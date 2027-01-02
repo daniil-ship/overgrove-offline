@@ -2,7 +2,7 @@
 
 # Overgrove offline
 
-Overgrove offline is an open-source Minecraft launcher under 10 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, downloads and opens Bedrock without the Store, and rests at under 25 MB of memory. Has offline support. With Performance mode on there is no island, and it rests at about 4 MB.
+Overgrove offline is an open-source Minecraft launcher of about 11 MB, where every instance is a floating island. It is written in Rust for Windows, plays Java Edition, downloads and opens Bedrock without the Store, and rests at under 25 MB of memory. Has offline support. With Performance mode on there is no island, and it rests at about 4 MB.
 
 The islands have animals and weather, and you can rebuild them block by block. Downloads arrive by minecart, and pressing Play builds a portal that opens when the game does.
 
@@ -35,6 +35,11 @@ Versions 0.2.0 to 0.2.3 have a New Year theme, with a countdown and a firework s
 - **Your worlds:** a map of each one, a piece of a world as your island in one click, and its backups as a timeline you can go back in.
 - **Trophies** appear on the island for what you have done in your worlds.
 - **Host for friends:** Minecraft's own server for an instance in one click, and an invite code that sets a friend up with the same version and mods.
+- **Play with friends** without port forwarding through e4mc, or host one world in turns from a shared folder.
+- **World doctor** repairs damaged worlds from backups, and backups can be copied to your cloud folder.
+- **Malware check** of every mod, on your PC.
+- **Overgrove client:** a small mod for Fabric 26.4.1 with FPS, keys, coordinates, zoom and waypoints.
+- **13 languages,** and [you can improve them](TRANSLATING.md).
 - **Photo mode:** pose your player on the island and save a picture.
 - **Find anything** with Ctrl+K, and copy worlds, controls and settings from one instance to another.
 - **Care:** automatic backups, screenshots, a log that explains common crashes, repair, mod lists.
@@ -70,7 +75,7 @@ The result is `target\x86_64-pc-windows-msvc\release\overgrove.exe`. If you publ
 
 ## Privacy
 
-There is no Overgrove server and nothing is counted. See [`PRIVACY.md`](PRIVACY.md).
+Nothing is counted, and Overgrove's only service, for friends, stays off until you turn it on. See [`PRIVACY.md`](PRIVACY.md).
 
 ## Thanks
 

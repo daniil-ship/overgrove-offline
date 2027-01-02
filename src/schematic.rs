@@ -1,4 +1,5 @@
 //! Pure-Rust gzip/DEFLATE + NBT + `.schem` / `.litematic` / `.schematic` island importer.
+use crate::lang::tf;
 use crate::world::{IslandEdit, IslandFile};
 use std::{collections::HashMap, path::Path};
 
@@ -399,7 +400,7 @@ impl<'a> NbtReader<'a> {
                 }
                 Ok(Nbt::LongArray(v))
             }
-            _ => Err(format!("Unknown NBT tag {tag}.")),
+            _ => Err(tf!("Unknown NBT tag {0}.", tag)),
         }
     }
 }
@@ -606,7 +607,7 @@ fn decode_legacy(root: &HashMap<String, Nbt>) -> Result<Blocks, String> {
 
 /// Loads a `.schem`, `.litematic`, or `.schematic` file into a custom `IslandFile` (centered & fitted to `[-16..16, -18..16, -16..16]`).
 pub fn load_schematic(path: &Path, biome: &str) -> Result<(IslandFile, usize), String> {
-    let raw = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    let raw = std::fs::read(path).map_err(|e| tf!("Couldn't read {0}: {1}", path.display(), e))?;
     let nbt_bytes = maybe_gunzip(&raw)?;
     let root = parse_nbt(&nbt_bytes)?;
     let blocks = if root.contains_key("Regions") {

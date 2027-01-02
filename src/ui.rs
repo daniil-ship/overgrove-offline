@@ -1,5 +1,4 @@
 //! The interface layer: Direct2D shapes and DirectWrite text over the scene. Drawn and hit-tested in one pass.
-use crate::lang::{self, Lang};
 use crate::tex::Image;
 use std::collections::HashMap;
 use windows::{
@@ -69,10 +68,8 @@ pub fn colour(code: &str) -> Option<[u8; 3]> {
     }
     u32::from_str_radix(c, 16).ok().map(|n| [(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
-
-/// The colour of an accent setting, whether it's a named preset or a
-/// "#RRGGBB" code. Presets match theme_for's swatches so the picker and the
-/// theme always agree.
+/// The colour of an accent setting, whether it is a named preset or a "#RRGGBB"
+/// code. The presets match the swatches in the picker, so the two always agree.
 pub fn accent_colour(accent: &str) -> Option<[u8; 3]> {
     let named: [(&str, [u8; 3]); 5] = [
         ("forest", [0x1E, 0x7A, 0x3E]),
@@ -170,6 +167,8 @@ pub struct Ease {
 pub struct Field {
     pub text: String,
     caret: usize, // in chars
+    /// A password: drawn and read out as dots.
+    pub secret: bool,
 }
 impl Field {
     pub fn set(&mut self, s: &str) {
@@ -257,8 +256,6 @@ pub struct Ui {
     pub clip: Option<Rect>,
     pub time: f32,
     pub moving: bool,
-    /// The language the words on screen are shown in.
-    pub lang: Lang,
 }
 
 /// Where everything stood: what stays when the window's pictures are made again.
@@ -303,6 +300,7 @@ fn icon_path(n: &str) -> (&'static str, bool) {
         "undo" => ("M8 5 L4 9 L8 13 M4 9 H14 A5 5 0 0 1 14 19 H9", false),
         "redo" => ("M16 5 L20 9 L16 13 M20 9 H10 A5 5 0 0 0 10 19 H15", false),
         "lock" => ("M6.5 11 H17.5 V19.5 H6.5 Z M8.5 11 V8.5 A3.5 3.5 0 0 1 15.5 8.5 V11", false),
+        "friends" => ("M12 8.5 A3.5 3.5 0 1 1 5 8.5 A3.5 3.5 0 1 1 12 8.5 Z M2.5 19.5 C3 15.5 5.5 14 8.5 14 C11.5 14 14 15.5 14.5 19.5 M15 5.2 A3.4 3.4 0 0 1 15 11.8 M17 14.3 C19.8 14.8 21.2 16.5 21.5 19.5", false),
         "user" => ("M16 8 A4 4 0 1 1 8 8 A4 4 0 1 1 16 8 Z M4.5 20 C5.5 16 8.5 14.5 12 14.5 C15.5 14.5 18.5 16 19.5 20", false),
         "fill" => ("M5 12 L12 5 L19 12 L12 19 Z M20 16 V20", false),
         "erase" => ("M8 19 L4 15 L14 5 L20 11 L12 19 Z M9 10 L15 16 M8 19 H20", false),
@@ -330,7 +328,6 @@ impl Ui {
                 fonts: fonts(&dw)?, factory: factory.cast()?, ctx, dw, brush, layouts: HashMap::new(), icons: HashMap::new(), bitmaps: HashMap::new(), ease: HashMap::new(), photos: HashMap::new(), frame: 0, nodes: vec![], asked: vec![], typed: vec![],
                 mark: None, listed: None, theme: DAY, alpha: 1.0, live: true, size: [1280.0, 800.0], dt: 0.0, motion: true, mouse: [-1.0; 2], down: false, click: None, press: None, rpress: None, rdown: false, rclick: None, began: [-1.0; 2], rbegan: [-1.0; 2], wheel: 0.0, keys: vec![], focus: None, keyboard: false,
                 order: vec![], hand: false, beam: false, typing: false, over: false, tip: None, clip: None, time: 0.0, moving: false,
-                lang: Lang::En,
             })
         }
     }
@@ -435,8 +432,9 @@ impl Ui {
     }
     /// Says what the control just drawn is, when the words on it do not.
     pub fn named(&mut self, key: u64, name: &str) {
+        let name = &*crate::lang::t(name);
         if let Some(n) = self.nodes.iter_mut().rev().find(|n| n.key == key) {
-            (n.name, n.value) = (lang::tr(self.lang, name).into_owned(), "named".into());
+            (n.name, n.value) = (name.into(), "named".into());
         }
     }
     pub fn state(&mut self, key: u64, on: bool) {
@@ -501,6 +499,12 @@ impl Ui {
         self.clip = a;
     }
     fn layout(&mut self, s: &str, size: f32, bold: bool, w: f32, wrap: u8) -> (IDWriteTextLayout, f32, f32) {
+        // shortcut: anything spelled like a phrase of ours is translated, an instance named "Home" too.
+        let t = crate::lang::tr(s);
+        self.layout_as(t.as_deref().unwrap_or(s), size, bold, w, wrap)
+    }
+    /// Just as written: what the player typed.
+    fn layout_as(&mut self, s: &str, size: f32, bold: bool, w: f32, wrap: u8) -> (IDWriteTextLayout, f32, f32) {
         let key = (s.to_string(), (size * 10.0) as u32, bold, w as u32, wrap);
         if let Some(l) = self.layouts.get(&key) {
             return l.clone();
@@ -532,23 +536,21 @@ impl Ui {
         }
     }
     pub fn measure(&mut self, s: &str, size: f32, bold: bool) -> f32 {
-        let s = lang::tr(self.lang, s);
-        self.measure_raw(&s, size, bold)
-    }
-    fn measure_raw(&mut self, s: &str, size: f32, bold: bool) -> f32 {
         self.layout(s, size, bold, 4000.0, 0).1
     }
     /// One line, cut with an ellipsis when it does not fit.
     pub fn text(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) {
-        let s = lang::tr(self.lang, s);
-        self.text_raw(&s, x, y, w, size, bold, c);
-    }
-    fn text_raw(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) {
         let (l, tw, th) = self.layout(s, size, bold, w, 0);
-        self.read_out(s, r(x, y, tw.min(w), th));
+        self.read_out(&crate::lang::t(s), r(x, y, tw.min(w), th));
         if self.mark.as_ref().is_some_and(|m| m.words == s) {
             self.point_out(r(x, y, tw.min(w), th));
         }
+        unsafe { self.ctx.DrawTextLayout(v2(x, y), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
+    }
+    /// Like `text`, for words other people wrote: never translated.
+    pub fn text_as(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) {
+        let (l, tw, th) = self.layout_as(s, size, bold, w, 0);
+        self.read_out(s, r(x, y, tw.min(w), th));
         unsafe { self.ctx.DrawTextLayout(v2(x, y), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
     }
     /// Whatever the screen reader and Tab found so far is covered by what comes next.
@@ -573,26 +575,17 @@ impl Ui {
     }
     /// Wraps, and returns its height.
     pub fn block(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) -> f32 {
-        let s = lang::tr(self.lang, s);
-        self.block_raw(&s, x, y, w, size, bold, c)
-    }
-    fn block_raw(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: Rgba) -> f32 {
         let (l, tw, h) = self.layout(s, size, bold, w, 1);
-        self.read_out(s, r(x, y, tw.min(w), h));
+        self.read_out(&crate::lang::t(s), r(x, y, tw.min(w), h));
         unsafe { self.ctx.DrawTextLayout(v2(x, y), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
         h
     }
     pub fn block_height(&mut self, s: &str, w: f32, size: f32, bold: bool) -> f32 {
-        let s = lang::tr(self.lang, s);
-        self.layout(&s, size, bold, w, 1).2
+        self.layout(s, size, bold, w, 1).2
     }
     pub fn centred(&mut self, s: &str, a: Rect, size: f32, bold: bool, c: Rgba) {
-        let s = lang::tr(self.lang, s);
-        self.centred_raw(&s, a, size, bold, c);
-    }
-    fn centred_raw(&mut self, s: &str, a: Rect, size: f32, bold: bool, c: Rgba) {
-        let (w, h) = (self.measure_raw(s, size, bold).min(a.w), self.layout(s, size, bold, a.w, 0).2);
-        self.text_raw(s, a.x + (a.w - w) / 2.0, a.y + (a.h - h) / 2.0, a.w.min(w + 1.0), size, bold, c);
+        let (w, h) = (self.measure(s, size, bold).min(a.w), self.layout(s, size, bold, a.w, 0).2);
+        self.text(s, a.x + (a.w - w) / 2.0, a.y + (a.h - h) / 2.0, a.w.min(w + 1.0), size, bold, c);
     }
     pub fn icon(&mut self, n: &'static str, x: f32, y: f32, size: f32, c: Rgba) {
         let (path, filled) = icon_path(n);
@@ -632,6 +625,9 @@ impl Ui {
         if let Some(b) = self.bitmap(i) {
             self.photos.insert(key.into(), Photo { b, size: [i.w as f32, i.h as f32], used: self.frame });
         }
+    }
+    pub fn forget_photos(&mut self, starting: &str) {
+        self.photos.retain(|k, _| !k.starts_with(starting));
     }
     /// Fills the rectangle with a smooth picture, cropped to fit or stretched.
     pub fn photo(&mut self, key: &str, a: Rect, radius: f32, stretch: bool) {
@@ -702,7 +698,7 @@ impl Ui {
     /// A button that Windows itself presses. Here it is only named, and True when a screen reader presses it.
     pub fn outer(&mut self, name: &str, a: Rect) -> bool {
         let key = id(name) ^ 91;
-        self.nodes.push(Node { key, role: Role::Button, name: lang::tr(self.lang, name).into_owned(), value: "named".into(), on: None, at: a });
+        self.nodes.push(Node { key, role: Role::Button, name: crate::lang::t(name).into(), value: "named".into(), on: None, at: a });
         self.asked.contains(&key)
     }
     pub fn focus_ring(&self, key: u64, a: Rect, radius: f32) {
@@ -711,7 +707,7 @@ impl Ui {
         }
     }
     pub fn tip(&mut self, a: Rect, s: &str) {
-        self.tip = Some((a, lang::tr(self.lang, s).into_owned()));
+        self.tip = Some((a, s.into()));
     }
     pub fn button_width(&mut self, words: &str, icon: bool, big: bool) -> f32 {
         let size = if big { 22.0 } else { 15.0 };
@@ -719,8 +715,6 @@ impl Ui {
     }
     /// `words` may be empty: then the icon stands alone and `tip` names it.
     pub fn button(&mut self, key: &str, a: Rect, kind: Kind, icon: Option<&'static str>, words: &str, tip: &str, enabled: bool) -> bool {
-        let words = lang::tr(self.lang, words);
-        let tip = lang::tr(self.lang, tip);
         let k = id(key);
         let was = (self.live, self.alpha);
         if !enabled {
@@ -743,22 +737,26 @@ impl Ui {
         self.fill(b, radius, [0, 1, 2, 3].map(|i| base[i] + (over[i] - base[i]) * h));
         let (size, isize) = if big { (22.0, 22.0) } else { (15.0, if words.is_empty() { 23.0 } else { 20.0 }) };
         if words.is_empty() {
-            self.named(k, &tip);
+            self.named(k, tip);
             if let Some(i) = icon {
                 self.icon(i, a.x + (a.w - isize) / 2.0, a.y + (a.h - isize) / 2.0, isize, fg);
             }
             if hover {
-                self.tip(a, &tip);
+                self.tip(a, tip);
             }
         } else {
             let gap = if big { 12.0 } else { 7.0 };
-            let w = self.measure_raw(&words, size, true);
+            let mut w = self.measure(words, size, true);
+            // Other languages need more room than some buttons have.
+            let room = a.w - 10.0 - if icon.is_some() { isize + gap } else { 0.0 };
+            let size = if w > room { (size * room / w).floor().max(11.0) } else { size };
+            w = self.measure(words, size, true);
             let mut x = a.x + (a.w - w - if icon.is_some() { isize + gap } else { 0.0 }) / 2.0;
             if let Some(i) = icon {
                 self.icon(i, x, a.y + (a.h - isize) / 2.0, isize, fg);
                 x += isize + gap;
             }
-            self.centred_raw(&words, r(x, a.y, w + 1.0, a.h), size, true, fg);
+            self.centred(words, r(x, a.y, w + 1.0, a.h), size, true, fg);
         }
         self.focus_ring(k, a, radius);
         (self.live, self.alpha) = was;
@@ -766,12 +764,11 @@ impl Ui {
     }
     /// A one-line text field. Returns true when Enter is pressed in it.
     pub fn field(&mut self, key: &str, a: Rect, f: &mut Field, hint: &str, icon: Option<&'static str>) -> bool {
-        let hint = lang::tr(self.lang, hint);
         let k = id(key);
         let t = self.theme;
         if self.live {
             self.order.push(k);
-            self.nodes.push(Node { key: k, role: Role::Field, name: hint.clone().into_owned(), value: f.text.clone(), on: None, at: a });
+            self.nodes.push(Node { key: k, role: Role::Field, name: crate::lang::t(hint).into(), value: if f.secret { "•".repeat(f.text.chars().count()) } else { f.text.clone() }, on: None, at: a });
         }
         if let Some(i) = self.typed.iter().position(|t| self.live && t.0 == k) {
             f.text = self.typed.remove(i).1;
@@ -783,7 +780,7 @@ impl Ui {
             self.over = true;
             if let Some(p) = self.press {
                 self.focus = Some(k);
-                f.caret = self.caret_at(&f.text, p[0] - a.x - if icon.is_some() { 42.0 } else { 14.0 });
+                f.caret = self.caret_at(&if f.secret { "•".repeat(f.text.chars().count()) } else { f.text.clone() }, p[0] - a.x - if icon.is_some() { 42.0 } else { 14.0 });
             }
         }
         self.fill(a, 13.0, t.sunk);
@@ -829,16 +826,19 @@ impl Ui {
             f.text = c.into_iter().collect();
             self.line(a, 13.0, t.ring);
         }
-        let head: String = f.text.chars().take(f.caret).collect();
-        let at = if on { self.measure_raw(&head, 15.0, false) } else { 0.0 };
+        let shown = if f.secret { "•".repeat(f.text.chars().count()) } else { f.text.clone() };
+        let head: String = shown.chars().take(f.caret).collect();
+        let at = if on { self.layout_as(&head, 15.0, false, 4000.0, 0).1 } else { 0.0 };
         let slide = (at - w + 4.0).max(0.0);
         let ty = a.y + (a.h - 18.0) / 2.0;
         if f.text.is_empty() {
-            self.text_raw(&hint, x, ty, w, 15.0, false, t.soft);
+            self.text(hint, x, ty, w, 15.0, false, t.soft);
         } else {
             let outer = self.clip;
             unsafe { self.ctx.PushAxisAlignedClip(&r(x, a.y, w + 2.0, a.h).d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
-            self.text_raw(&f.text.clone(), x - slide, ty, 4000.0, 15.0, false, t.ink);
+            let (l, tw, th) = self.layout_as(&shown, 15.0, false, 4000.0, 0);
+            self.read_out(&shown, r(x - slide, ty, tw, th));
+            unsafe { self.ctx.DrawTextLayout(v2(x - slide, ty), &l, self.paint(t.ink), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
             unsafe { self.ctx.PopAxisAlignedClip() };
             self.clip = outer;
         }
@@ -850,12 +850,10 @@ impl Ui {
     }
     fn caret_at(&mut self, s: &str, x: f32) -> usize {
         let n = s.chars().count();
-        (0..=n).min_by_key(|i| ((self.measure_raw(&s.chars().take(*i).collect::<String>(), 15.0, false) - x).abs() * 100.0) as i64).unwrap_or(n)
+        (0..=n).min_by_key(|i| ((self.layout_as(&s.chars().take(*i).collect::<String>(), 15.0, false, 4000.0, 0).1 - x).abs() * 100.0) as i64).unwrap_or(n)
     }
     /// A row that turns something on or off.
     pub fn switch(&mut self, key: &str, b: Rect, words: &str, more: &str, on: bool) -> bool {
-        let words = lang::tr(self.lang, words);
-        let more = lang::tr(self.lang, more);
         let (k, t) = (id(key), self.theme);
         let (hover, _, chosen) = self.hit(k, b);
         self.state(k, on);
@@ -867,9 +865,9 @@ impl Ui {
         }
         let x = b.x + 12.0;
         let small = more.is_empty();
-        self.text_raw(&words, x, b.y + if small { (b.h - 19.0) / 2.0 } else { b.h / 2.0 - 19.0 }, b.w - 86.0, 15.0, true, t.ink);
+        self.text(words, x, b.y + if small { (b.h - 19.0) / 2.0 } else { b.h / 2.0 - 19.0 }, b.w - 86.0, 15.0, true, t.ink);
         if !small {
-            self.text_raw(&more, x, b.y + b.h / 2.0 + 2.0, b.w - 86.0, 13.0, false, t.soft);
+            self.text(more, x, b.y + b.h / 2.0 + 2.0, b.w - 86.0, 13.0, false, t.soft);
         }
         let q = self.ease(k ^ 6, on as i32 as f32).clamp(0.0, 1.0);
         let s = r(b.x + b.w - 58.0, b.y + b.h / 2.0 - 14.0, 46.0, 28.0);

@@ -1,6 +1,8 @@
 //! Interactive 3D island builder with full Minecraft material catalog, search, tools, and customization.
+use crate::lang::tf;
 use super::*;
 use crate::world::{IslandEdit, IslandFile, clear_above_ground_edits, flat_platform_edits, raycast_island_with_block};
+use crate::life;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,13 +82,13 @@ pub fn load_island(root: &Path, id: &str) -> Option<IslandFile> {
 pub fn save_island(root: &Path, id: &str, file: &IslandFile) -> Result<(), String> {
     let path = island_path(root, id);
     let tmp = path.with_extension("part");
-    let json = serde_json::to_vec_pretty(file).map_err(|e| format!("Could not serialize island: {e}"))?;
+    let json = serde_json::to_vec_pretty(file).map_err(|e| tf!("Could not serialize island: {0}", e))?;
     if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p).map_err(|e| format!("Could not save island: {e}"))?;
+        std::fs::create_dir_all(p).map_err(|e| tf!("Could not save island: {0}", e))?;
     }
     std::fs::write(&tmp, json)
         .and_then(|_| std::fs::rename(&tmp, &path))
-        .map_err(|e| format!("Could not save island: {e}"))
+        .map_err(|e| tf!("Could not save island: {0}", e))
 }
 
 fn title_case(id: &str) -> String {
@@ -290,12 +292,43 @@ impl IslandEditor {
 }
 
 impl App {
+    fn hours_played(&self) -> u64 {
+        self.store.instances.iter().map(|i| i.total_seconds).sum()
+    }
+    /// Play time and the date dress the six islands. The player's own are never touched, and with no island nothing is done.
+    pub(super) fn dress_island(&self, key: &mut String) {
+        if self.flat() || key.starts_with("custom:") || self.island_editor.is_some() {
+            return;
+        }
+        let s = &self.store.settings;
+        let (month, day, _) = life::today();
+        let (season, event) = if s.seasons { (life::season(month, life::southern(&s.hemisphere)), life::event(month, day)) } else { (1, 0) };
+        let stage = if s.growth { life::stage(self.hours_played()) } else { 0 };
+        crate::world::dress_key(key, stage, season, event);
+    }
+    /// The date the weather goes by: this hemisphere's, or always summer's when seasons are off.
+    pub(super) fn weather_date(&self) -> (u16, u16, u16) {
+        let s = &self.store.settings;
+        let (month, day, hour) = life::today();
+        (if s.seasons { life::month_there(month, life::southern(&s.hemisphere)) } else { 7 }, day, hour)
+    }
+    /// One line: what play adds next, and when.
+    pub(super) fn growth_line(&self) -> String {
+        let seconds = self.hours_played();
+        match life::STEPS.get(life::stage(seconds) as usize) {
+            Some(&(hours, what)) => tf!("Next: {0} at {1} hours of play. You have {2}.", crate::lang::t(what), hours, seconds / 3600),
+            None => "Your island has everything play can add".into(),
+        }
+    }
     pub(super) fn custom_biome_key(&self, id: &str, base: &str) -> (String, String) {
         let style = if base.is_empty() { "forest".to_string() } else { base.to_string() };
         if self.custom_islands.contains_key(id) {
             (format!("custom:{id}"), style)
         } else {
-            (style.clone(), style)
+            // Room for how it is dressed, so that adding that allocates nothing more.
+            let mut key = String::with_capacity(style.len() + 4);
+            key.push_str(&style);
+            (key, style)
         }
     }
 
@@ -487,6 +520,7 @@ impl App {
         let mut do_commit = false;
         let mut do_export = false;
         let mut do_import = false;
+        let (mut do_gallery, mut do_share) = (false, false);
         let mut biome_changed: Option<String> = None;
 
         match ed.tab {
@@ -564,7 +598,7 @@ impl App {
                     .collect();
 
                 let sel_label = ed.materials.iter().find(|m| m.id == ed.selected).map_or(ed.selected.as_str(), |m| m.label.as_str());
-                u.text(&format!("{} · {} blocks", sel_label, filtered.len()), x, y, iw, 13.0, true, t.soft);
+                u.text(&tf!("{0} · {1} blocks", sel_label, filtered.len()), x, y, iw, 13.0, true, t.soft);
                 y += 22.0;
 
                 let foot_h = 54.0;
@@ -703,7 +737,7 @@ impl App {
 
                 u.text("Player Standing Block", x, y, iw, 15.0, true, t.ink);
                 y += 22.0;
-                let spawn_label = ed.spawn.map_or_else(|| "Default (0, 0, 0)".into(), |[sx, sy, sz]| format!("Standing on ({sx}, {sy}, {sz})"));
+                let spawn_label = ed.spawn.map_or_else(|| "Default (0, 0, 0)".into(), |[sx, sy, sz]| tf!("Standing on ({0}, {1}, {2})", sx, sy, sz));
                 u.text(&spawn_label, x, y, iw, 13.5, false, t.soft);
                 y += 24.0;
                 let pbw = u.button_width("Pick Block", false, false);
@@ -791,6 +825,15 @@ impl App {
                         }
                         Err(e) => self.say(e),
                     }
+                }
+                y += 44.0;
+                let gw = u.button_width("Island gallery", false, false);
+                if u.button("island gallery", r(x, y, gw, 36.0), Kind::Quiet, None, "Island gallery", "", true) {
+                    do_gallery = true;
+                }
+                let sw = u.button_width("Share my island", false, false);
+                if u.button("share island", r(x + gw + 8.0, y, sw, 36.0), Kind::Quiet, None, "Share my island", "", true) {
+                    do_share = true;
                 }
                 y += 50.0;
 
@@ -912,7 +955,7 @@ impl App {
                             ed.spawn = Some(hit);
                             do_commit = true;
                             self.scene.set_spawn(Some(hit));
-                            self.say(format!("Player will stand on ({}, {}, {}).", hit[0], hit[1], hit[2]));
+                            self.say(tf!("Player will stand on ({0}, {1}, {2}).", hit[0], hit[1], hit[2]));
                         }
                     }
                 }
@@ -952,12 +995,12 @@ impl App {
                 match serde_json::to_vec_pretty(&export_file) {
                     Ok(bytes) => {
                         if let Err(e) = std::fs::write(&to, bytes) {
-                            self.say(format!("Could not export island: {e}"));
+                            self.say(tf!("Could not export island: {0}", e));
                         } else {
-                            self.say(format!("Island saved to {}.", to.display()));
+                            self.say(tf!("Island saved to {0}.", to.display()));
                         }
                     }
-                    Err(e) => self.say(format!("Could not export island: {e}")),
+                    Err(e) => self.say(tf!("Could not export island: {0}", e)),
                 }
             }
         }
@@ -978,12 +1021,19 @@ impl App {
                     match crate::schematic::load_schematic(&from, &biome) {
                         Ok((file, count)) => {
                             self.apply_imported_island(file, g);
-                            self.say(format!("Imported {count} blocks from schematic."));
+                            self.say(tf!("Imported {0} blocks from schematic.", count));
                         }
                         Err(e) => self.say(e),
                     }
                 }
             }
+        }
+        if do_share {
+            self.share_island(&export_file);
+        }
+        if do_gallery {
+            self.open(Sheet::Gallery);
+            close_editor = true;
         }
         if close_editor {
             self.island_editor = None;

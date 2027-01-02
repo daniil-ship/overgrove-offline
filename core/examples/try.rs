@@ -103,7 +103,7 @@ fn main() {
     };
     println!("{name} in {}", store.game_dir(&instance.id).display());
     let start = Instant::now();
-    let launch = Launch::start(store.root.clone(), instance, env("MEM").and_then(|m| m.parse().ok()).unwrap_or(2048), || Ok(Player::Demo), args.get(3).cloned(), None);
+    let launch = Launch::start(store.root.clone(), instance, env("MEM").and_then(|m| m.parse().ok()).unwrap_or(2048), |_: &dyn Fn(&str)| Ok(Player::Demo), args.get(3).cloned(), None);
     let (mut last, mut printed, mut playing, mut cancelled, mut highest) = (None, Instant::now(), None, false, 0.0);
     loop {
         let s = launch.status();

@@ -1,4 +1,5 @@
 //! Making an instance, or bringing one in from a file or another launcher.
+use crate::lang::tf;
 use super::*;
 
 #[derive(Default)]
@@ -32,7 +33,7 @@ pub(super) fn loader_names(loader: Loader, all: &[LoaderVersion]) -> Vec<String>
     let name = |v: &LoaderVersion| match &*v.id {
         "nightly" => "nightly, made again every night".to_string(),
         id if v.stable => id.to_string(),
-        id => format!("{id} (test version)"),
+        id => tf!("{0} (test version)", id),
     };
     std::iter::once(first.to_string()).chain(all.iter().map(name)).collect()
 }
@@ -74,7 +75,7 @@ impl App {
         let none = matches!(got, Some(Ok(_)));
         let name = self.loader.label();
         u.fill(b, 13.0, t.sunk);
-        let words = match got { None => format!("Checking {name}'s versions"), Some(Err(_)) => format!("Couldn't check {name}'s versions"), _ => format!("{name} isn't made for this version") };
+        let words = match got { None => tf!("Checking {0}'s versions", name), Some(Err(_)) => tf!("Couldn't check {0}'s versions", name), _ => tf!("{0} isn't made for this version", name) };
         u.text(&words, b.x + 14.0, b.y + 12.0, b.w - 20.0, 15.0, false, if none { t.bad } else { t.soft });
         !none
     }
@@ -273,7 +274,7 @@ impl App {
                     u.block("Builds of an older Minecraft prepare its files on the first start. That takes one or two minutes, once.", x, y + 80.0, iw, 14.0, false, t.soft);
                 }
             }
-            let label = mc.as_ref().map_or("Create Horizon".into(), |v| format!("Create Horizon {v}"));
+            let label = mc.as_ref().map_or("Create Horizon".into(), |v| tf!("Create Horizon {0}", v));
             if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, "", mc.is_some()) {
                 self.create();
             }
@@ -289,7 +290,7 @@ impl App {
             self.version = Some(v);
         }
         let ready = matches!(self.versions, Some(Ok(_))) && self.version.is_some() && fits;
-        let label = self.version.as_ref().map_or("Create".into(), |v| format!("Create {v}"));
+        let label = self.version.as_ref().map_or("Create".into(), |v| tf!("Create {0}", v));
         if u.button("create", r(x, foot, iw, 48.0), Kind::Primary, None, &label, "", ready) {
             self.create();
         }
@@ -381,7 +382,7 @@ impl App {
                     if u.button(&key, r(b.x + b.w - bw - 10.0, b.y + 11.0, bw, 42.0), Kind::Quiet, None, "Copy", "", !self.busy(&key)) {
                         let (p, biome) = (p.clone(), self.free_biome());
                         self.sheet = None;
-                        self.job(&key, &format!("Copying {}", p.name), move |tick| {
+                        self.job(&key, &tf!("Copying {0}", p.name), move |tick| {
                             let mut s = Store::open();
                             let mut i = import_found(&mut s, &p, tick)?;
                             i.biome = biome;
@@ -410,7 +411,7 @@ impl App {
         let biome = self.free_biome();
         let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let key = f.to_string_lossy().into_owned();
-        self.job(&key, &format!("Opening {name}"), move |tick| {
+        self.job(&key, &tf!("Opening {0}", name), move |tick| {
             let mut s = Store::open();
             let mut i = import_file(&mut s, &f, tick)?;
             i.biome = biome;

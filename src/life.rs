@@ -17,9 +17,72 @@ pub fn weather(biome: &str, (month, day, hour): (u16, u16, u16)) -> Option<Fall>
         "cherry" => Some(Fall::Petals),
         "desert" | "deep" => None,
         "forest" if matches!(month, 12 | 1 | 2) => (chance < 50).then_some(Fall::Snow),
+        "forest" if matches!(month, 3..=5) && (20..40).contains(&chance) => Some(Fall::Petals),
         _ => (chance < 20).then_some(Fall::Rain),
     }
 }
+
+/* ---------- the calendar, and what play time adds ---------- */
+
+/// Month, day and hour on the player's clock. OVERGROVE_DATE ("10-31") sets the day for tests.
+pub fn today() -> (u16, u16, u16) {
+    static SET: std::sync::OnceLock<Option<(u16, u16)>> = std::sync::OnceLock::new();
+    let (month, day, hour) = crate::win::date();
+    match SET.get_or_init(|| std::env::var("OVERGROVE_DATE").ok().and_then(|v| v.split_once('-').and_then(|(m, d)| Some((m.parse().ok()?, d.parse().ok()?))))) {
+        Some((m, d)) => (*m, *d, hour),
+        None => (month, day, hour),
+    }
+}
+/// Whether the player is south of the equator: as chosen in Settings, else by Windows' country.
+pub fn southern(chosen: &str) -> bool {
+    static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match chosen {
+        "north" => false,
+        "south" => true,
+        _ => *THERE.get_or_init(|| {
+            let mut name = [0u16; 8];
+            let n = unsafe { windows::Win32::Globalization::GetUserDefaultGeoName(&mut name) };
+            south_of_the_equator(&String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize]))
+        }),
+    }
+}
+/// Countries that lie mostly south of it.
+fn south_of_the_equator(country: &str) -> bool {
+    ["AO", "AR", "AU", "BO", "BR", "BW", "CL", "FJ", "LS", "MG", "MU", "MW", "MZ", "NA", "NC", "NZ", "PE", "PF", "PG", "PY", "RE", "SZ", "TZ", "UY", "WS", "ZA", "ZM", "ZW"].contains(&country)
+}
+/// The month whose weather it is at home: half a year later down south.
+pub fn month_there(month: u16, south: bool) -> u16 {
+    if south { (month + 5) % 12 + 1 } else { month }
+}
+/// 0 spring, 1 summer, 2 autumn, 3 winter.
+pub fn season(month: u16, south: bool) -> u8 {
+    ((month_there(month, south) + 9) % 12 / 3) as u8
+}
+/// 0 none, 1 Halloween, 2 Christmas, 3 New Year.
+pub fn event(month: u16, day: u16) -> u8 {
+    match (month, day) {
+        (10, 24..) | (11, 1) => 1,
+        (12, 18..=26) => 2,
+        (12, 31) | (1, 1..=2) => 3,
+        _ => 0,
+    }
+}
+/// What hours of play add to the six islands, in this order. `world::grow` builds them.
+pub const STEPS: [(u64, &str); 8] = [
+    (1, "a flower patch"),
+    (5, "a lantern path"),
+    (12, "a campfire"),
+    (25, "a small tree"),
+    (50, "a tiny dock"),
+    (80, "a spot for a pet"),
+    (130, "a vegetable garden"),
+    (200, "a beacon tower"),
+];
+/// How many of them this much play has earned. Nothing is stored, so nothing gets lost.
+pub fn stage(seconds: u64) -> u8 {
+    STEPS.iter().filter(|s| seconds >= s.0 * 3600).count() as u8
+}
+
 fn spread(n: u32) -> u32 {
     let n = (n ^ (n >> 15)).wrapping_mul(0x2C1B_3C6D);
     let n = (n ^ (n >> 12)).wrapping_mul(0x297A_2D39);
@@ -167,6 +230,7 @@ const SNOW: &[Animal] = &[animal(COW, "entity/cow/cow_cold", [64.0, 64.0], 0.8),
 const DESERT: &[Animal] = &[animal(CHICKEN, "entity/chicken/chicken_warm", [64.0, 32.0], 1.2), animal(PIG, "entity/pig/pig_warm", [64.0, 64.0], 1.0)];
 const REEF: &[Animal] = &[SHELL, BIRD, SHELL];
 pub fn animals(biome: &str) -> &'static [Animal] {
+    let biome = crate::world::base(biome);
     match biome {
         "forest" => FOREST,
         "cherry" => CHERRY,
@@ -336,6 +400,14 @@ mod tests {
             }
             assert!(h.beasts.iter().zip(start).any(|(b, s)| b.from != s), "{biome} never moved");
         }
+    }
+    #[test]
+    fn the_calendar_and_play_time() {
+        assert_eq!([1, 3, 6, 9, 12].map(|m| season(m, false)), [3, 0, 1, 2, 3]);
+        assert_eq!([1, 3, 6, 9, 12].map(|m| season(m, true)), [1, 2, 3, 0, 1]);
+        assert_eq!([(10, 23), (10, 24), (11, 1), (11, 2), (12, 18), (12, 27), (12, 31), (1, 2), (1, 3)].map(|(m, d)| event(m, d)), [0, 1, 1, 0, 2, 0, 3, 3, 0]);
+        assert!(south_of_the_equator("AU") && !south_of_the_equator("US") && !southern("north") && southern("south"));
+        assert_eq!([0, 3599, 3600, 200 * 3600 - 1, 900 * 3600].map(stage), [0, 0, 1, 7, 8]);
     }
     #[test]
     fn weather_fits_the_island_and_the_season() {

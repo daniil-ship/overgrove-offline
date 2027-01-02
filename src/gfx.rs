@@ -594,6 +594,8 @@ impl Gfx {
         while !self.warm()? {}
         self.fit(size)?;
         self.steps += 1;
+        // A dressed island that is no longer seen goes, so that a season doesn't stay in memory twice.
+        self.isles.retain(|k, _| !k.contains('~') || *k == s.biome || s.old.as_deref() == Some(k));
         self.isle(&s.biome)?;
         if let Some(o) = &s.old {
             self.isle(o)?;

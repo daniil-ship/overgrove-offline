@@ -1,4 +1,5 @@
 //! A world's backups as a timeline, and going back to one without losing the present world.
+use crate::lang::tf;
 use super::manage::{back_up, megabytes, when, Backup};
 use super::*;
 use std::{fs, io, io::Read, sync::Mutex, time::SystemTime};
@@ -50,13 +51,13 @@ pub(super) fn recover(saves: &Path) {
 }
 
 fn unpack(zip: &mut zip::ZipArchive<io::BufReader<fs::File>>, to: &Path, tick: jobs::Tick) -> Result<(), String> {
-    let e = |e: &dyn std::fmt::Display| format!("The backup could not be restored: {e}. Your world is as it was.");
+    let e = |e: &dyn std::fmt::Display| tf!("The backup could not be restored: {0}. Your world is as it was.", e);
     fs::create_dir_all(to).map_err(|x| e(&x))?;
     let all = zip.len();
     // shortcut: a world larger than this is refused, raise it if a real one ever is
     let mut room: u64 = 64 << 30;
     for n in 0..all {
-        if !tick(&format!("File {} of {all}", n + 1), n as f32 / all as f32) {
+        if !tick(&tf!("File {0} of {1}", n + 1, all), n as f32 / all as f32) {
             return Err(crate::net::CANCELLED.to_string());
         }
         let f = zip.by_index(n).map_err(|x| e(&x))?;
@@ -83,7 +84,7 @@ fn unpack(zip: &mut zip::ZipArchive<io::BufReader<fs::File>>, to: &Path, tick: j
 /// The world as the backup has it, in place of the present one, which is backed up into `keep` first.
 /// The backup is unpacked beside the world and swapped in by renaming: a full disk or a dead process leaves a whole world.
 pub(super) fn restore(zip: &Path, saves: &Path, world: &str, keep: &Path, tick: jobs::Tick) -> Result<(), String> {
-    let e = |e: &dyn std::fmt::Display| format!("The backup could not be restored: {e}. Your world is as it was.");
+    let e = |e: &dyn std::fmt::Display| tf!("The backup could not be restored: {0}. Your world is as it was.", e);
     if Path::new(world).file_name().is_none_or(|n| n != world) {
         return Err(e(&"its world has no usable name"));
     }
@@ -129,12 +130,13 @@ const HEAD: f32 = 34.0;
 const ROW: f32 = 66.0;
 
 /// The backups of each world together, the world backed up last first. They arrive newest first.
-fn grouped(backups: &[Backup]) -> Vec<(&str, Vec<&Backup>)> {
-    let mut out: Vec<(&str, Vec<&Backup>)> = vec![];
+fn grouped(backups: &[Backup]) -> Vec<((&str, Option<&str>), Vec<&Backup>)> {
+    let mut out: Vec<((&str, Option<&str>), Vec<&Backup>)> = vec![];
     for b in backups {
-        match out.iter_mut().find(|g| g.0 == b.world) {
+        let of = (b.world.as_str(), b.from.as_deref());
+        match out.iter_mut().find(|g| g.0 == of) {
             Some(g) => g.1.push(b),
-            None => out.push((&b.world, vec![b])),
+            None => out.push((of, vec![b])),
         }
     }
     out
@@ -150,9 +152,13 @@ impl App {
         let key = format!("restore {}", i.id);
         let running = self.running(&i.id);
         let idle = !running && !self.busy(&key);
-        for (world, list) in grouped(backups) {
+        for ((world, from), list) in grouped(backups) {
             let (title, saves, keep) = self.world_places(i, world);
-            u.text(&format!("Backups of {title}"), v.x + 12.0, y + 10.0, v.w - 24.0, 15.0, true, t.ink);
+            let head = match from {
+                Some(of) => tf!("In your cloud folder: {0}, from {1}", title, of),
+                None => tf!("Backups of {0}", title),
+            };
+            u.text(&head, v.x + 12.0, y + 10.0, v.w - 24.0, 15.0, true, t.ink);
             y += HEAD;
             for (n, b) in list.iter().enumerate() {
                 let row = r(v.x, y, v.w - 10.0, ROW);
@@ -173,11 +179,11 @@ impl App {
                 }
                 let bw = u.button_width("Restore", false, false);
                 let stem = b.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let how = if stem.starts_with("auto-") { ", automatic" } else if stem.contains("before restore") { ", before a restore" } else { "" };
+                let how = if stem.starts_with("auto-") { ", automatic" } else if stem.contains("before restore") { ", before a restore" } else if stem.contains("before repair") { ", before a repair" } else { "" };
                 u.text(&when(b.made), row.x + 102.0, row.y + 13.0, row.w - bw - 164.0, 16.0, true, t.ink);
                 u.text(&format!("{}{how}", megabytes(b.size)), row.x + 102.0, row.y + 37.0, row.w - bw - 164.0, 13.0, false, t.soft);
                 let file = b.file.display();
-                if u.button(&format!("bin {file}"), r(row.x + row.w - 50.0, row.y + 12.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", "Move backup to the Recycle Bin", true) {
+                if from.is_none() && u.button(&format!("bin {file}"), r(row.x + row.w - 50.0, row.y + 12.0, 42.0, 42.0), Kind::Ghost, Some("trash"), "", "Move backup to the Recycle Bin", true) {
                     match win::recycle(&b.file) {
                         Ok(()) if b.pictured => drop(win::recycle(&b.file.with_extension("png"))),
                         Ok(()) => {}
@@ -190,10 +196,10 @@ impl App {
                     let (zip, saves, name, keep) = (b.file.clone(), saves.clone(), b.world.clone(), keep.clone());
                     let game = (i.loader == Loader::Bedrock).then(|| i.version == "Preview").map(overgrove_core::bedrock::Bedrock::open);
                     let said = title.clone();
-                    self.job(&key, &format!("Restoring {title}"), move |tick| game.map_or(Ok(()), |g| g.free()).and_then(|()| restore(&zip, &saves, &name, &keep, tick)), move |a, ()| {
+                    self.job(&key, &tf!("Restoring {0}", title), move |tick| game.map_or(Ok(()), |g| g.free()).and_then(|()| restore(&zip, &saves, &name, &keep, tick)), move |a, ()| {
                         a.read_worlds();
                         a.forget_trophies();
-                        a.say(format!("{said} is restored. The world as it was is in its backups."));
+                        a.say(tf!("{0} is restored. The world as it was is in its backups.", said));
                     });
                 }
             }
@@ -233,6 +239,18 @@ mod tests {
         assert_eq!(fs::read_to_string(world.join("level.dat")).unwrap(), "then");
         assert!(!world.join("region/new").exists() && count() == before + 1);
         assert_eq!(fs::read_dir(&saves).unwrap().count(), 1);
+        // A copy from the cloud folder goes the same way.
+        let drive = d.join("drive");
+        fs::create_dir_all(&drive).unwrap();
+        fs::create_dir_all(d.join("root/home/Home")).unwrap();
+        let mine = d.join("root/home/Home/a.zip");
+        fs::copy(&zip, &mine).unwrap();
+        overgrove_core::cloud::copy(&d.join("root"), &drive, 5, &mine).unwrap();
+        let there = super::super::cloud::found(&drive.to_string_lossy(), false).remove(0);
+        fs::write(world.join("level.dat"), "newer").unwrap();
+        let before = count();
+        restore(&there.file, &saves, &there.world, &keep, &|_, _| true).unwrap();
+        assert!(fs::read_to_string(world.join("level.dat")).unwrap() == "then" && count() == before + 1);
         // Died between the two renames: the world comes back under its own name.
         fs::rename(&world, saves.join(".overgrove-old-Home")).unwrap();
         recover(&saves);

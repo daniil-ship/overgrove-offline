@@ -1,4 +1,5 @@
 //! Browse: everything on Modrinth, held to what the chosen instance can run.
+use crate::lang::tf;
 use super::*;
 use crate::modrinth::{self, Block, Hit, Kind as What, Lock, Project, Query, SORTS, Version};
 
@@ -207,7 +208,7 @@ impl App {
                     let f = v.file()?;
                     let to = root.join("cache").join(format!("{}.mrpack", v.id));
                     let size = f.size.max(1);
-                    crate::net::download(&f.url, &to, &f.hashes.sha1, &|n| tick(&format!("Downloading the modpack{}", overgrove_core::amount(n, size)), n as f32 / size as f32 * 0.1))?;
+                    crate::net::download(&f.url, &to, &f.hashes.sha1, &|n| tick(&tf!("Downloading the modpack{0}", overgrove_core::amount(n, size)), n as f32 / size as f32 * 0.1))?;
                     let mut s = Store::open();
                     let r = import_file(&mut s, &to, &|t, p| tick(t, 0.1 + p * 0.9));
                     // Only the downloaded copy, which can be fetched again.
@@ -238,7 +239,7 @@ impl App {
         let place = self.place(&i);
         let world = self.browse.worlds.get(self.browse.world).cloned();
         if kind == What::DataPack && world.is_none() {
-            self.say(format!("{} has no worlds yet. Data packs go into a world, so make one first.", i.name));
+            self.say(tf!("{0} has no worlds yet. Data packs go into a world, so make one first.", i.name));
             return;
         }
         let name = i.name.clone();
@@ -249,9 +250,9 @@ impl App {
             move |tick| place.install(kind, &id_, version, world.as_deref(), tick),
             move |a, added| {
                 a.say(match added.len() {
-                    0 => format!("{name} already has it."),
-                    1 => format!("Added {} to {name}.", added[0]),
-                    n => format!("Added {} to {name}, with {} it needs.", added[0], count(n as u64 - 1, "other")),
+                    0 => tf!("{0} already has it.", name),
+                    1 => tf!("Added {0} to {1}.", added[0], name),
+                    n => tf!("Added {0} to {1}, with {2} it needs.", added[0], name, count(n as u64 - 1, "other")),
                 });
             },
         );
@@ -263,7 +264,7 @@ impl App {
         self.store.instances.insert(0, i.clone());
         self.sheet = None;
         self.select(&i.id);
-        self.say(format!("{} is ready to play.", i.name));
+        self.say(tf!("{0} is ready to play.", i.name));
     }
     fn has(&self, project: &str) -> bool {
         self.items.iter().any(|i| i.project == project)
@@ -299,7 +300,7 @@ impl App {
     fn results(&mut self, u: &mut Ui, p: Rect) {
         let t = u.theme;
         let sw = 190.0;
-        let hint = format!("Search {}", lower(self.browse.q.kind.plural()));
+        let hint = tf!("Search {0}", lower(self.browse.q.kind.plural()));
         if u.field("browse find", r(p.x + 20.0, p.y + 20.0, p.w - 50.0 - sw, 44.0), &mut self.browse.text, &hint, Some("search")) {
             self.look_again();
         }
@@ -364,9 +365,9 @@ impl App {
             let (x, tw) = (b.x + 84.0, b.w - bw - 118.0);
             let nw = u.measure(&i.title, 16.0, true).min(tw * 0.7);
             u.text(&i.title, x, b.y + 13.0, nw + 1.0, 16.0, true, t.ink);
-            u.text(&format!("by {}", i.author), x + nw + 8.0, b.y + 15.0, tw - nw - 8.0, 14.0, false, t.soft);
+            u.text(&tf!("by {0}", i.author), x + nw + 8.0, b.y + 15.0, tw - nw - 8.0, 14.0, false, t.soft);
             u.text(&i.description, x, b.y + 35.0, tw, 14.0, false, t.ink);
-            u.text(&format!("{} downloads", short(i.downloads)), x, b.y + 56.0, tw, 13.0, false, t.soft);
+            u.text(&tf!("{0} downloads", short(i.downloads)), x, b.y + 56.0, tw, 13.0, false, t.soft);
             u.focus_ring(k, b.grow(-3.0), 15.0);
             if chosen {
                 self.detail(&i.project_id, &i.title, i.icon_url.clone());
@@ -441,19 +442,19 @@ impl App {
                     let author = p.authors.first().map_or("Horizon", |a| a.as_str());
                     let nw = u.measure(&p.name, 16.0, true).min(tw * 0.7);
                     u.text(&p.name, tx, b.y + 13.0, nw + 1.0, 16.0, true, t.ink);
-                    u.text(&format!("by {author}"), tx + nw + 8.0, b.y + 15.0, tw - nw - 8.0, 14.0, false, t.soft);
+                    u.text(&tf!("by {0}", author), tx + nw + 8.0, b.y + 15.0, tw - nw - 8.0, 14.0, false, t.soft);
                     u.text(&p.summary, tx, b.y + 35.0, tw, 14.0, false, t.ink);
-                    u.text(&format!("{} · v{} · {} downloads", p.kind, ver.version, short(p.downloads)), tx, b.y + 56.0, tw, 13.0, false, t.soft);
+                    u.text(&tf!("{0} · v{1} · {2} downloads", p.kind, ver.version, short(p.downloads)), tx, b.y + 56.0, tw, 13.0, false, t.soft);
                     if u.button(&format!("hadd {}", p.id), r(b.x + b.w - bw - 10.0, b.y + 22.0, bw, 40.0), if already || busy { Kind::Ghost } else { Kind::Primary }, already.then_some("check"), label, "", !already && !busy) {
                         if let Some(i) = inst.clone() {
                             let (place, index, pid, pname) = (self.place(&i), projects.clone(), p.id.clone(), p.name.clone());
                             let iname = i.name.clone();
-                            self.job(&p.id, &format!("Adding {pname}"), move |tick| {
+                            self.job(&p.id, &tf!("Adding {0}", pname), move |tick| {
                                 crate::horizon_mods::install(&place, &index, &pid, tick)?;
                                 Ok((pname, iname))
                             }, |a, (pname, iname)| {
                                 a.reload_items();
-                                a.say(format!("Added {pname} to {iname}."));
+                                a.say(tf!("Added {0} to {1}.", pname, iname));
                             });
                         }
                     }
@@ -553,7 +554,7 @@ impl App {
             for tag in *tags {
                 let state = self.browse.q.tags.iter().position(|q| q.0 == *tag);
                 let wanted = state.map(|s| self.browse.q.tags[s].1);
-                let words = if wanted == Some(false) { format!("Not {}", lower(&nice(tag))) } else { nice(tag) };
+                let words = if wanted == Some(false) { tf!("Not {0}", lower(&nice(tag))) } else { nice(tag) };
                 let cw = u.measure(&words, 13.0, true) + 22.0;
                 if cx + cw > left + iw + 4.0 {
                     cx = left;
@@ -635,7 +636,7 @@ impl App {
         let line = match &d.project {
             Some(Ok((x, _))) => {
                 let l = x.license.as_ref().map(|l| l.name.clone()).filter(|l| !l.is_empty()).map_or(String::new(), |l| format!(". {l}"));
-                format!("{} downloads, {} followers{l}", short(x.downloads), short(x.followers))
+                tf!("{0} downloads, {1} followers{2}", short(x.downloads), short(x.followers), l)
             }
             _ => String::new(),
         };
@@ -702,7 +703,7 @@ impl App {
                         self.picture(u, g, 720, b, 14.0);
                         let k = id(g);
                         let (hover, _, chosen) = u.hit(k, b);
-                        u.named(k, &format!("Picture {}", n + 1));
+                        u.named(k, &tf!("Picture {0}", n + 1));
                         u.focus_ring(k, b, 14.0);
                         if hover {
                             u.tip(b, "Open full size");
@@ -724,7 +725,7 @@ impl App {
                 for (n, v) in all.iter().enumerate().skip((off / ROW) as usize).take((view.h / ROW) as usize + 2) {
                     let b = r(view.x, top + n as f32 * ROW, view.w - 10.0, ROW);
                     u.text(&v.version_number, b.x + 12.0, b.y + 11.0, b.w * 0.5, 15.0, true, t.ink);
-                    let games = match v.game_versions.len() { 0 => String::new(), 1 => v.game_versions[0].clone(), n => format!("{} to {}", v.game_versions[0], v.game_versions[n - 1]) };
+                    let games = match v.game_versions.len() { 0 => String::new(), 1 => v.game_versions[0].clone(), n => tf!("{0} to {1}", v.game_versions[0], v.game_versions[n - 1]) };
                     let loaders = v.loaders.iter().map(|l| nice(l)).collect::<Vec<_>>().join(", ");
                     u.text(&format!("{}, {games}, {loaders}, {}", nice(&v.version_type), v.date_published.get(..10).unwrap_or("")), b.x + 12.0, b.y + 33.0, b.w - 130.0, 13.0, false, t.soft);
                     let on = mine.as_ref() == Some(&v.id);

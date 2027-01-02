@@ -7,12 +7,13 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Condvar, LazyLock, Mutex,
+        Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     thread,
     time::Duration,
 };
+use crate::proxy::{self, Agents};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// Connections in all, however many things download at once: polite to the servers.
@@ -22,7 +23,7 @@ const RESUME: u64 = 1 << 20;
 const TRIES: u32 = 4;
 pub(crate) const CANCELLED: &str = "Cancelled";
 
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+pub(crate) static AGENT: Agents = Agents::new(|| {
     ureq::Agent::config_builder()
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .user_agent("Overgrove/0.1")
@@ -33,8 +34,6 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .timeout_recv_body(Some(Duration::from_secs(3600)))
         .max_idle_connections(CONNECTIONS)
         .max_idle_connections_per_host(CONNECTIONS)
-        .build()
-        .into()
 });
 
 #[derive(Clone, Debug)]
@@ -76,13 +75,16 @@ pub(crate) fn sha1_of(path: &Path) -> Option<String> {
 }
 
 /// Read in pieces: a game download is too big to hold in memory.
-pub(crate) fn sha256_of(path: &Path) -> Option<String> {
+pub fn sha256_of(path: &Path) -> Option<String> {
+    digest(path, windows::Win32::Security::Cryptography::BCRYPT_SHA256_ALG_HANDLE, 32)
+}
+fn digest(path: &Path, kind: windows::Win32::Security::Cryptography::BCRYPT_ALG_HANDLE, len: usize) -> Option<String> {
     use windows::Win32::Security::Cryptography::*;
     let mut f = fs::File::open(path).ok()?;
-    let (mut hash, mut out) = (BCRYPT_HASH_HANDLE::default(), [0u8; 32]);
+    let (mut hash, mut out) = (BCRYPT_HASH_HANDLE::default(), vec![0u8; len]);
     let mut buf = vec![0; 64 * 1024];
     unsafe {
-        BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash, None, None, 0).ok().ok()?;
+        BCryptCreateHash(kind, &mut hash, None, None, 0).ok().ok()?;
         let done = loop {
             match f.read(&mut buf) {
                 Ok(0) => break BCryptFinishHash(hash, &mut out, 0).is_ok(),
@@ -161,7 +163,7 @@ fn attempt(job: &Job, cancel: &AtomicBool, got: &mut u64, on_bytes: &dyn Fn(i64)
         if have >= job.size {
             have = 0;
         }
-        let mut request = AGENT.get(&job.url);
+        let mut request = AGENT.get().get(&job.url);
         if have > 0 {
             request = request.header("Range", format!("bytes={have}-"));
         }
@@ -174,7 +176,7 @@ fn attempt(job: &Job, cancel: &AtomicBool, got: &mut u64, on_bytes: &dyn Fn(i64)
                     (format!("Couldn't go on with {name}. Try again."), true)
                 }
                 ureq::Error::StatusCode(c) => (format!("Couldn't download {name}: the server answered {c}. Try again later."), c >= 500 || c == 429),
-                e => (format!("Couldn't download {name}. Check your internet connection and try again. ({e})"), true),
+                e => (via(format!("Couldn't download {name}. Check your internet connection and try again. ({e})")), true),
             }
         })?;
         let goes_on = res.status().as_u16() == 206 && res.headers().get("Content-Range").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with(&format!("bytes {have}-")));
@@ -333,6 +335,11 @@ pub(crate) fn windows_hash<const N: usize>(algorithm: usize, data: &[u8]) -> Opt
     (status == 0).then_some(out)
 }
 
+/// With a proxy set, that is the likelier thing to be wrong.
+fn via(otherwise: String) -> String {
+    proxy::failed().map_or(otherwise, String::from)
+}
+
 /// One web service call: status and JSON answer (null if empty). Never put secrets in the URL.
 pub(crate) fn api(method: &str, url: &str, bearer: Option<&str>, body: Option<(&str, &[u8])>) -> Result<(u16, serde_json::Value), String> {
     let bearer = bearer.map(|token| format!("Bearer {token}"));
@@ -357,7 +364,7 @@ pub(crate) fn post_text(url: &str, body: &str, content_type: &str) -> Result<Str
 }
 /// With one header that says who is asking. It never follows the server elsewhere.
 pub(crate) fn api_as(method: &str, url: &str, who: Option<(&str, &str)>, body: Option<(&str, &[u8])>) -> Result<(u16, serde_json::Value), String> {
-    let offline = |e: ureq::Error| format!("Couldn't reach the server. Check your internet connection and try again. ({e})");
+    let offline = |e: ureq::Error| via(format!("Couldn't reach the server. Check your internet connection and try again. ({e})"));
     let mut request = ureq::http::Request::builder().method(method).uri(url).header("Accept", "application/json");
     if let Some((name, value)) = who {
         request = request.header(name, value);
@@ -366,8 +373,9 @@ pub(crate) fn api_as(method: &str, url: &str, who: Option<(&str, &str)>, body: O
         request = request.header("Content-Type", kind);
     }
     let request = request.body(body.map_or(&[][..], |b| b.1)).map_err(|_| "Couldn't build the request.".to_string())?;
-    let request = AGENT.configure_request(request).max_redirects(if who.is_some() { 0 } else { 10 }).http_status_as_error(false).allow_non_standard_methods(true).build();
-    let mut response = AGENT.run(request).map_err(offline)?;
+    let agent = AGENT.get();
+    let request = agent.configure_request(request).max_redirects(if who.is_some() { 0 } else { 10 }).http_status_as_error(false).allow_non_standard_methods(true).build();
+    let mut response = agent.run(request).map_err(offline)?;
     let status = response.status().as_u16();
     let text = response.body_mut().read_to_string().map_err(offline)?;
     Ok((status, serde_json::from_str(&text).unwrap_or_default()))
@@ -377,9 +385,9 @@ pub(crate) fn api_as(method: &str, url: &str, who: Option<(&str, &str)>, body: O
 pub(crate) fn text(url: &str) -> Result<String, String> {
     let fail = |e: ureq::Error| match e {
         ureq::Error::StatusCode(c) => format!("Couldn't download it: the server answered {c}. Pick another version."),
-        e => format!("Couldn't reach the download server. Check your internet connection and try again. ({e})"),
+        e => via(format!("Couldn't reach the download server. Check your internet connection and try again. ({e})")),
     };
-    AGENT.get(url).call().map_err(fail)?.body_mut().read_to_string().map_err(fail)
+    AGENT.get().get(url).call().map_err(fail)?.body_mut().read_to_string().map_err(fail)
 }
 
 /// A small binary file such as a skin: read straight into memory.

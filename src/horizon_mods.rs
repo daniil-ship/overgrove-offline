@@ -1,4 +1,5 @@
 //! Horizon's mod library: what a finished Horizon build can load, checked the way its docs ask (docs/api/content.md).
+use crate::lang::tf;
 use crate::{
     modrinth::{Item, Kind, Place, Version},
     net, update,
@@ -188,7 +189,7 @@ pub fn settle(place: &Place) -> Result<(), String> {
         if !plain(id) || to.exists() {
             continue;
         }
-        let e = |e: std::io::Error| format!("Couldn't move {name} to Horizon's folder: {e}");
+        let e = |e: std::io::Error| tf!("Couldn't move {0} to Horizon's folder: {1}", name, e);
         fs::create_dir_all(place.game.join("horizon-mods")).map_err(e)?;
         fs::rename(f.path(), &to).map_err(e)?;
         place.change(|list| {
@@ -246,7 +247,7 @@ fn plan<'a>(index: &'a [HorizonProject], id: &str, have: &[Item]) -> Result<Vec<
     while n < out.len() {
         // shortcut: takes the newest version of a needed mod, read the version ranges once one asks for an older one.
         for need in &out[n].versions[0].dependencies {
-            let p = find(&need.id).ok_or_else(|| format!("{} needs {}, which this Horizon can't load.", out[n].name, need.id))?;
+            let p = find(&need.id).ok_or_else(|| tf!("{0} needs {1}, which this Horizon can't load.", out[n].name, need.id))?;
             if !out.iter().any(|o| o.id == p.id) && !have.iter().any(|i| i.file == p.path()) {
                 out.push(p);
             }
@@ -265,16 +266,16 @@ pub fn install(place: &Place, index: &[HorizonProject], id: &str, tick: &dyn Fn(
         let to = place.path(&item);
         let new = !to.exists();
         let got = place.list.with_file_name(format!("horizon-{}.tmp", p.id));
-        net::download(&v.file.url, &got, "", &|b| tick(&format!("Downloading {}{}", p.name, overgrove_core::amount(b, v.file.size)), 0.9 * (b as f32 / v.file.size as f32).min(1.0)) && b <= v.file.size)?;
-        let data = fs::read(&got).map_err(|e| format!("Couldn't read the download: {e}"))?;
+        net::download(&v.file.url, &got, "", &|b| tick(&tf!("Downloading {0}{1}", p.name, overgrove_core::amount(b, v.file.size)), 0.9 * (b as f32 / v.file.size as f32).min(1.0)) && b <= v.file.size)?;
+        let data = fs::read(&got).map_err(|e| tf!("Couldn't read the download: {0}", e))?;
         if data.len() as u64 != v.file.size || !update::sha256(&data).is_some_and(|h| h.eq_ignore_ascii_case(&v.file.sha256)) {
             let _ = fs::remove_file(&got);
-            return Err(format!("{} didn't match its checksum, so it was thrown away. Try again later.", p.name));
+            return Err(tf!("{0} didn't match its checksum, so it was thrown away. Try again later.", p.name));
         }
         let moved = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::rename(&got, &to));
         if let Err(e) = moved {
             let _ = fs::remove_file(&got);
-            return Err(format!("Couldn't put {} in place: {e}. Close the game first.", p.name));
+            return Err(tf!("Couldn't put {0} in place: {1}. Close the game first.", p.name, e));
         }
         let mut on = Ok(());
         place.change(|list| {
@@ -296,13 +297,13 @@ pub fn is_on(place: &Place, id: &str) -> bool {
 pub fn switch(place: &Place, id: &str, on: bool) -> Result<(), String> {
     let file = place.game.join("horizon-mods.txt");
     let old = match fs::read_to_string(&file) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Couldn't read Horizon's list of mods: {e}")),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(tf!("Couldn't read Horizon's list of mods: {0}", e)),
         t => t.unwrap_or_default(),
     };
     let key = format!("mod.{id}:");
     let mut text: String = old.lines().filter(|l| !l.starts_with(&key)).map(|l| format!("{l}\n")).collect();
     text += &format!("{key}{on}\n");
-    fs::write(&file, text).map_err(|e| format!("Couldn't change Horizon's list of mods: {e}"))
+    fs::write(&file, text).map_err(|e| tf!("Couldn't change Horizon's list of mods: {0}", e))
 }
 
 #[cfg(test)]

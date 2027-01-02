@@ -1,4 +1,5 @@
 //! Overgrove outside its window: the taskbar list, shortcuts, the tray, and what they ask for.
+use crate::lang::tf;
 use std::{path::Path, sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}};
 use windows::{
     Win32::{
@@ -102,11 +103,11 @@ pub fn on_desktop(name: &str, ask: &Ask) -> std::result::Result<(), String> {
     let desk = crate::win::known(&FOLDERID_Desktop).ok_or("Windows didn't say where your desktop is.")?;
     let at = desk.join(format!("{}.lnk", if plain.is_empty() { "Minecraft" } else { plain }));
     if at.exists() {
-        return Err(format!("Your desktop already has a shortcut called {plain}."));
+        return Err(tf!("Your desktop already has a shortcut called {0}.", plain));
     }
     let args = ask.line().ok_or("This instance's folder has a name a shortcut can't hold.")?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    shortcut(&at, &me, &args).map_err(|e| format!("Windows refused the shortcut: {}", e.message()))
+    shortcut(&at, &me, &args).map_err(|e| tf!("Windows refused the shortcut: {0}", e.message()))
 }
 
 /// What a right click on Overgrove in the taskbar offers. An empty list takes it away.

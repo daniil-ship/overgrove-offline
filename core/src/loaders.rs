@@ -383,6 +383,7 @@ impl Install {
             let out = fs::File::create(&log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
             let err = out.try_clone().map_err(|e| e.to_string())?;
             let mut child = Command::new(java)
+                .args(crate::proxy::java_args())
                 .arg("-Djava.awt.headless=true")
                 .arg("-cp")
                 .arg(classpath.join(";"))

@@ -1,5 +1,6 @@
 //! Ctrl+K: one box over pages, instances, worlds, servers, settings and actions.
 //! Everything is gathered when it opens and dropped when it closes.
+use crate::lang::tf;
 use super::{manage::Tab, settings::Part, *};
 use std::path::{Path, PathBuf};
 
@@ -9,6 +10,8 @@ enum Act {
     Import,
     AddAccount,
     AddServer,
+    PublicServers,
+    Gallery,
     Dark,
     Light,
     Folder,
@@ -50,20 +53,26 @@ const TABLE: &[(&str, &str, Go)] = &[
     ("While you play", "close minimize tray hide launcher after launch", Go::Setting(Part::Game, "While you play")),
     ("Start Minecraft in full screen", "fullscreen window", Go::Setting(Part::Game, "Start Minecraft in full screen")),
     ("Show my skin in Minecraft", "cape offline", Go::Setting(Part::Game, "Show my skin in Minecraft")),
+    ("Check new mods for malware", "virus antivirus safety scan dangerous", Go::Setting(Part::Game, "Check new mods for malware")),
     ("Theme", "dark light mode appearance night new year 2027 party fireworks", Go::Setting(Part::Look, "Theme")),
     ("Text size", "font scale bigger smaller accessibility", Go::Setting(Part::Look, "Text size")),
     ("Accent colour", "color green blue pink", Go::Setting(Part::Look, "Accent colour")),
     ("Borderless window", "title bar frame", Go::Setting(Part::Look, "Borderless window")),
     ("Recent worlds on Home", "quick play cards", Go::Setting(Part::Look, "Recent worlds on Home")),
     ("Compact instance list", "small rows dense", Go::Setting(Part::Look, "Compact instance list")),
+    ("Language", "translate translation vietnamese tieng viet", Go::Setting(Part::Look, "Language")),
     ("Sky time of day", "sunset night live clock island", Go::Setting(Part::Island, "Sky time of day")),
     ("Motion", "animations reduce accessibility", Go::Setting(Part::Island, "Motion")),
-    ("Weather and seasons", "rain snow", Go::Setting(Part::Island, "Weather and seasons")),
+    ("Weather", "rain snow", Go::Setting(Part::Island, "Weather")),
     ("Animals", "pets mobs island", Go::Setting(Part::Island, "Animals")),
     ("Trophies", "achievements awards island", Go::Setting(Part::Island, "Trophies")),
+    ("Island grows with you", "play time hours rewards island", Go::Setting(Part::Island, "Island grows with you")),
+    ("Follow the seasons", "autumn winter spring snow halloween christmas hemisphere", Go::Setting(Part::Island, "Follow the seasons")),
     ("Performance mode", "launcher speed battery low power lighter optimization island off", Go::Setting(Part::Overgrove, "Performance mode")),
     ("Use the graphics card", "gpu hardware acceleration", Go::Setting(Part::Overgrove, "Use the graphics card")),
     ("Updates to Overgrove", "upgrade new version automatic", Go::Setting(Part::Overgrove, "Look for updates to Overgrove")),
+    ("Beta versions", "early preview test unstable new", Go::Setting(Part::Overgrove, "Get beta versions")),
+    ("Proxy", "network school work internet connection", Go::Setting(Part::Overgrove, "Proxy")),
     ("Show in Discord", "rich presence status", Go::Setting(Part::Overgrove, "Show in Discord")),
     ("Overgrove's files", "data folder logs backups", Go::Setting(Part::Overgrove, "Overgrove's files")),
     ("About Overgrove", "version source privacy licence", Go::Setting(Part::About, "Overgrove")),
@@ -89,6 +98,8 @@ const TABLE: &[(&str, &str, Go)] = &[
     ("Bring in an instance", "import mrpack zip modpack other launcher", Go::Act(Act::Import)),
     ("Add an account", "sign in log in microsoft login", Go::Act(Act::AddAccount)),
     ("Add a server", "multiplayer ip address", Go::Act(Act::AddServer)),
+    ("Public servers", "server list multiplayer find join", Go::Act(Act::PublicServers)),
+    ("Island gallery", "share download island community", Go::Act(Act::Gallery)),
     ("Dark mode", "theme night", Go::Act(Act::Dark)),
     ("Light mode", "theme day", Go::Act(Act::Light)),
     ("Open instance folder", "explorer files directory game folder", Go::Act(Act::Folder)),
@@ -146,7 +157,11 @@ fn words(s: &str) -> Vec<String> {
 
 fn item(group: usize, title: &str, sub: String, more: &str, go: Go) -> Item {
     // Under a setting the subtitle only says which instance, which is not what the setting is about.
-    let found_by = if group < 2 { format!("{more} {sub}") } else { more.to_string() };
+    let mut found_by = if group < 2 { format!("{more} {sub}") } else { more.to_string() };
+    // In another language, what is shown can be searched for too.
+    if let Some(t) = crate::lang::tr(title).filter(|_| group >= 2) {
+        found_by = format!("{found_by} {t}");
+    }
     Item { name: words(title), more: words(&found_by), title: title.into(), sub, group, go }
 }
 
@@ -241,7 +256,7 @@ impl App {
         let mut items: Vec<Item> = mine.iter().map(|i| item(0, &i.name, describe(i), &format!("instance {}", i.group), Go::Open(i.id.clone()))).collect();
         for s in &self.store.settings.servers {
             let of = if s.instance.is_empty() { self.current().map(|i| i.id.clone()).unwrap_or_default() } else { s.instance.clone() };
-            items.push(item(1, &s.name, format!("Server · {}", s.address), "join multiplayer", Go::Server(of, s.address.clone())));
+            items.push(item(1, &s.name, tf!("Server · {0}", s.address), "join multiplayer", Go::Server(of, s.address.clone())));
         }
         let chosen = self.current().map(|i| i.name.clone());
         let bedrock = self.bedrock_now().is_some();
@@ -275,7 +290,7 @@ impl App {
             move || worlds(&games),
             move |a, found| {
                 let Some(f) = a.finder.as_mut().filter(|f| f.opened == opened) else { return };
-                f.items.extend(found.into_iter().map(|(n, w)| item(1, &w, format!("World in {}", of[n].1), "join play", Go::World(of[n].0.clone(), w.clone()))));
+                f.items.extend(found.into_iter().map(|(n, w)| item(1, &w, tf!("World in {0}", of[n].1), "join play", Go::World(of[n].0.clone(), w.clone()))));
                 f.of = None;
             },
         );
@@ -495,6 +510,8 @@ impl App {
                 (Act::AddOns, _) => self.find_add_ons(),
                 (Act::AddAccount, _) => self.open(Sheet::Accounts),
                 (Act::AddServer, _) => self.open(Sheet::Server(None)),
+                (Act::PublicServers, _) => self.open(Sheet::PublicServers),
+                (Act::Gallery, _) => self.open(Sheet::Gallery),
                 (Act::Dark | Act::Light, _) => {
                     self.store.settings.theme_mode = if a == Act::Dark { "dark" } else { "light" }.into();
                     self.store.settings.party = false;
